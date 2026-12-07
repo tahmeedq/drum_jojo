@@ -4,14 +4,14 @@ import { makeTake } from "../helpers/synth.js";
 import { S } from "../../src/engine/state.js";
 import { store } from "../../src/engine/core/store.js";
 import { takes } from "../../src/engine/midi/recorder.js";
-import { sectionsOf, sectionKey } from "../../src/engine/rec/sections.js";
+import { sectionsOf, sectionKey, rangeSection } from "../../src/engine/rec/sections.js";
 import { sectionAudio } from "../../src/engine/rec/exporter.js";
 import { analyze } from "../../src/engine/rec/timing.js";
 import { fixTake } from "../../src/engine/rec/fix.js";
 import { getKept, deleteKept } from "../../src/engine/rec/db.js";
 import {
   Session, toKept, canKeep, covers, leadStart, analyzeTake, exportSection, exportSong,
-  fixLeave, relabel, listenFrom,
+  fixLeave, relabel, listenFrom, sectionIn,
 } from "../../src/engine/rec/session.js";
 
 const BPM = 75, RATE = 48000, SPB = 60 / BPM;
@@ -61,6 +61,21 @@ describe("covers and canKeep", () => {
   });
   it("refuses a take whose audio is still coming in", () => {
     expect(canKeep({ ...takeAt(4, []), audio: "pending" }, verse, song)).toEqual({ ok: false, reason: "Still saving the audio" });
+  });
+  it("refuses a take that tempo matched when recorded but the song has since changed", () => {
+    expect(canKeep(takeAt(4, []), verse, { ...song, bpm: 80 })).toEqual({ ok: false, reason: "The song's tempo changed since this take" });
+  });
+  it("refuses a take of another song", () => {
+    expect(canKeep({ ...takeAt(4, []), name: "Other" }, verse, song)).toEqual({ ok: false, reason: "This take belongs to another song" });
+  });
+  it("refuses a section that is not in this song", () => {
+    const no = { ok: false, reason: "This section is not in this song" };
+    expect(canKeep(takeAt(4, []), { ...verse, firstBar: 4 }, song)).toEqual(no);
+    expect(canKeep(takeAt(4, []), { ...verse, end: 9 }, song)).toEqual(no);
+    expect(canKeep(takeAt(4, []), { ...verse, lastBar: 3 }, song)).toEqual(no);
+    expect(canKeep(takeAt(4, []), null, song)).toEqual(no);
+    expect(sectionIn(song, rangeSection(song, 1, 2))).toBe(true);
+    expect(sectionIn(song, verse)).toBe(true);
   });
   it("allows a whole take at the song's tempo", () => {
     expect(canKeep(takeAt(4, []), verse, song)).toEqual({ ok: true });
@@ -193,6 +208,20 @@ describe("analysis", () => {
     expect(a.hits[0]).toMatchObject({ status: "retake", why: "can't move cleanly", pin: true });
   });
 
+  it("with Fix off shows every fix but the pin as left as played", () => {
+    const t = takeAt(4, quarters(4, -8));
+    t.hits[6].beat += 0.04 / SPB; // beat 10, 40 ms late
+    const on = Session.analysis(t, verse);
+    expect(on.hits[6].status).toBe("fix");
+    const off = Session.analysis(t, verse, { fixed: false });
+    expect(off).not.toBe(on);
+    expect(off.hits[4]).toMatchObject({ status: "fix", pin: true });
+    expect(off.hits[4].left).toBeUndefined();
+    expect(off.hits[6]).toMatchObject({ status: "fix", left: true });
+    expect(off.summary).toMatchObject({ fix: 1, left: 1 });
+    expect(Session.analysis(t, verse, { fixed: false })).toBe(off);
+  });
+
   it("waits for the audio", () => {
     expect(Session.analysis({ ...takeAt(4, quarters(4)), audio: "pending" }, verse)).toBeNull();
   });
@@ -229,6 +258,17 @@ describe("Session", () => {
 
   it("refuses to keep a take that cannot be kept", async () => {
     await expect(Session.keep(takeAt(4, [], { bpm: 70 }), verse, {})).rejects.toThrow("Recorded at a practice tempo");
+    await expect(Session.keep({ ...takeAt(4, quarters(4)), name: "Other" }, verse, {})).rejects.toThrow("This take belongs to another song");
+    await expect(Session.keep(takeAt(4, quarters(4)), { ...verse, firstBar: 2 }, {})).rejects.toThrow("This section is not in this song");
+    expect(await getKept(sectionKey(song.name, verse))).toBeNull();
+  });
+
+  it("refuses the whole song when a kept section is at another tempo", async () => {
+    await Session.keep(takeAt(4, quarters(4)), verse, {});
+    const kept = await getKept(sectionKey(song.name, verse));
+    expect(() => exportSong([kept], { ...song, bpm: 80 })).toThrow("A kept section was recorded at a different tempo: Verse");
+    S.song = { ...song, bpm: 80 };
+    await expect(Session.sendSong()).rejects.toThrow("A kept section was recorded at a different tempo: Verse");
   });
 
   it("passes storage errors on and leaves the takes alone", async () => {

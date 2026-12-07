@@ -47,11 +47,23 @@ export function covers(take, sec, song) {
   return take.startBeat <= from + HALF16 && take.endBeat >= to - HALF16;
 }
 
+// A section of this song as it is now: whole parts, bars counted from part 1.
+export function sectionIn(song, sec) {
+  if (!song || !sec) return false;
+  const { start, end, firstBar, lastBar } = sec, n = song.parts.length;
+  return Number.isInteger(start) && Number.isInteger(end) && start >= 0 && start <= end && end < n &&
+    firstBar === barOfPart(song, start) && lastBar === barOfPart(song, end + 1) - 1;
+}
+
 export function canKeep(take, sec, song) {
-  if (!covers(take, sec, song)) return { ok: false, reason: "Stopped before the section ended" };
-  if (take.bpm !== (take.songBpm ?? song.bpm)) return { ok: false, reason: "Recorded at a practice tempo" };
-  if (take.audio === "pending") return { ok: false, reason: "Still saving the audio" };
-  if (!take.audio) return { ok: false, reason: "No kit sound was recorded" };
+  const no = (reason) => ({ ok: false, reason });
+  if (!song || take.name !== song.name) return no("This take belongs to another song");
+  if (!sectionIn(song, sec)) return no("This section is not in this song");
+  if (!covers(take, sec, song)) return no("Stopped before the section ended");
+  if (take.bpm !== (take.songBpm ?? song.bpm)) return no("Recorded at a practice tempo");
+  if (take.bpm !== song.bpm) return no("The song's tempo changed since this take");
+  if (take.audio === "pending") return no("Still saving the audio");
+  if (!take.audio) return no("No kit sound was recorded");
   return { ok: true };
 }
 
@@ -132,14 +144,19 @@ export function listenFrom(take, song, fromBar) {
 
 export const exportSection = (kept, song) => sectionAudio({ ...kept, chans: keptAudio(kept, song).chans });
 
-export const exportSong = (keptList, song) => songAudio(
-  keptList.map((k) => ({ ...k, chans: keptAudio(k, song).chans })),
-  { totalBars: barOfPart(song, song.parts.length) - 1, beats: beatsPerBar(song), bpm: song.bpm },
-);
+export function exportSong(keptList, song) {
+  const off = keptList.find((k) => k.bpm !== song.bpm);
+  if (off) throw new Error(`A kept section was recorded at a different tempo: ${off.sec.name}`);
+  return songAudio(
+    keptList.map((k) => ({ ...k, chans: keptAudio(k, song).chans })),
+    { totalBars: barOfPart(song, song.parts.length) - 1, beats: beatsPerBar(song), bpm: song.bpm },
+  );
+}
 
 /* ---- side effects ---- */
 
 let rec = null;           // what recording changed: { loop, mute, armed } to put back
+let owner = null;         // the song Session.section belongs to
 let lv = null;            // listen-back: { q, i, end, src, stopSong, timer }
 const cache = new WeakMap();  // take -> { key, a }
 
@@ -160,6 +177,19 @@ function finish() {
   emit("recSession", { section: Session.section, state: "idle" });
 }
 on("transport", (d) => { if (d.playing) Session.stopListen(); else finish(); });
+on("recPreview", (d) => { if (d.n > 0) Session.stopListen(); });
+
+// A section or listen-back only holds for the song it was made in. Run on
+// "view" (every song change) and again on use, so no change slips past.
+function sync() {
+  const same = S.mode === "song" && S.song === owner;
+  if (lv && !same) Session.stopListen();
+  if (Session.section && !(same && sectionIn(S.song, Session.section))) {
+    Session.section = null;
+    emit("recSession", { section: null, state: "idle" });
+  }
+}
+on("view", sync);
 
 function pump() {
   const horizon = Audio.now() + 0.12;
@@ -172,45 +202,54 @@ export const Session = {
   get recording() { return !!rec; },
 
   start(sec) {
-    if (!S.song) return;
+    if (S.mode !== "song" || !S.song) return { ok: false, reason: "Open a song first" };
+    if (!sectionIn(S.song, sec)) return { ok: false, reason: "This section is not in this song" };
     if (S.playing) stop();
+    finish();
     rec = { loop: S.songLoop, mute: S.guideMute, armed: Recorder.armed };
-    Session.section = sec;
+    Session.section = sec; owner = S.song;
     setSongLoop({ start: leadStart(S.song, sec, store.recLeadBars), end: sec.end });
     S.guideMute = store.recMuteWritten;
     Recorder.arm(true);
     play();
     emit("recSession", { section: sec, state: "recording" });
+    return { ok: true };
   },
 
+  // Only ends what start() began; another player's transport is left alone.
   stop() {
+    if (!rec) return;
     if (S.playing) stop();
     finish();
   },
 
   takesFor(sec) {
+    sync();
     return S.song ? takes.filter((t) => t.name === S.song.name && covers(t, sec, S.song)) : [];
   },
 
   // null while the take's audio is still coming in. The labels are what an
-  // export with this leave set does.
-  analysis(take, sec = Session.section, { leave = [] } = {}) {
+  // export with this leave set does; with `fixed` false every fix but the
+  // bar-line pin is `left`.
+  analysis(take, sec = Session.section, { leave = [], fixed = true } = {}) {
+    sync();
     if (take.audio === "pending") return null;
-    const key = `${store.recTolMs}|${sec ? sectionKey(S.song.name, sec) : ""}|${[...leave].sort((x, y) => x - y)}`;
+    const key = `${store.recTolMs}|${sec ? sectionKey(S.song.name, sec) : ""}|${fixed}|${[...leave].sort((x, y) => x - y)}`;
     const hit = cache.get(take);
     if (hit && hit.key === key) return hit.a;
-    const a = analyzeTake(take, sec, S.song, store.recTolMs, { fixed: true, leave });
+    const a = analyzeTake(take, sec, S.song, store.recTolMs, { fixed, leave });
     cache.set(take, { key, a });
     return a;
   },
 
-  canKeep(take, sec) { return canKeep(take, sec, S.song); },
+  canKeep(take, sec) { sync(); return canKeep(take, sec, S.song); },
 
   keptFor(sec) { return getKept(sectionKey(S.song.name, sec)); },
   keptList() { return listKept(S.song.name); },
 
   // Replaces any earlier kept take of the section (the panel asks first).
   async keep(take, sec, { fixed = true, leave = [] } = {}) {
+    sync();
     const song = S.song, ok = canKeep(take, sec, song);
     if (!ok.ok) throw new Error(ok.reason);
     const kept = { ...toKept(take, sec, song, { fixed, leave, tolMs: store.recTolMs }), savedAt: Date.now() };
@@ -220,6 +259,7 @@ export const Session = {
   },
 
   async send(sec) {
+    sync();
     const song = S.song, kept = await getKept(sectionKey(song.name, sec));
     if (!kept) throw new Error("Nothing kept for this section yet");
     const out = exportSection(kept, song);
@@ -227,6 +267,7 @@ export const Session = {
   },
 
   async sendSong() {
+    sync();
     const song = S.song, list = await listKept(song.name);
     if (!list.length) throw new Error("Nothing kept for this song yet");
     const out = exportSong(list, song);
@@ -237,8 +278,9 @@ export const Session = {
   // and the click if they are on, all started together on the audio clock.
   // The transport stays stopped.
   listen(take, sec = Session.section, { fixed = false, leave = [], fromBar = null } = {}) {
+    sync();
     Session.stopListen();
-    if (S.playing || !take.audio || !take.audio.chans) return;
+    if (S.playing || S.mode !== "song" || !take.audio || !take.audio.chans) return;
     Recorder.stopPreview();
     Audio.init(); Audio.resume();
     const bpb = beatsPerBar(S.song), spb = 60 / take.bpm, { rate } = take.audio;
@@ -251,6 +293,7 @@ export const Session = {
     const stopSong = Backing.playFrom(t0, from, take.bpm);
     const q = [];
     if (S.click) for (let b = Math.ceil(from - 1e-9); b < take.endBeat; b++) q.push({ time: t0 + (b - from) * spb, accent: b % bpb === 0 });
+    owner = S.song;
     lv = { q, i: 0, src, stopSong, end: t0 + buf.duration - takeOffset, timer: setInterval(pump, 25) };
     pump();
     emit("recListen", { take, fixed });
