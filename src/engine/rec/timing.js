@@ -12,8 +12,8 @@ const RIGID = 0.75;        // of a step: closer same-step hits move together
 const OFF_GRID = 0.3;      // of a step: further off is deliberate
 const MAX_MOVE = 0.06;
 const NEIGHBOUR = 0.02;
-const MIN_DECAY = 0.035;
-const PRE_CUT = 0.005;
+const HEAD = 0.07;         // attack region the fix never stretches
+const MIN_DECAY = 0.035;   // decay it needs behind the head to lengthen
 const BAR_LINE = 0.002;    // so an exported file never starts inside an attack
 
 // 1 ms peak envelope of the mono sum.
@@ -26,13 +26,14 @@ function envelope({ rate, chans }) {
   return { mono, env, frame, rate };
 }
 
-// Steepest rise near the MIDI time. The rise spans 3 frames, so the winning
-// frame only says the attack is somewhere in the 3 ms before it; the first
-// sample there clearing a tenth of the rise pins it to well under 1 ms.
-function onsetOf({ mono, env, frame, rate }, t) {
+// Steepest rise between `from` and `to` (seconds). The rise spans 3 frames,
+// so the winning frame only says the attack is somewhere in the 3 ms before
+// it; the first sample there clearing a tenth of the rise pins it to well
+// under 1 ms. Falls back to the MIDI time `t`.
+function onsetOf({ mono, env, frame, rate }, t, from, to) {
   const at = (f) => (f >= 0 ? env[f] : 0);
-  const lo = Math.max(0, Math.ceil(((t - SEARCH) * rate) / frame));
-  const hi = Math.min(env.length - 1, Math.floor(((t + SEARCH) * rate) / frame));
+  const lo = Math.max(0, Math.ceil((from * rate) / frame));
+  const hi = Math.min(env.length - 1, Math.floor((to * rate) / frame));
   let best = -1, rise = MIN_RISE;
   for (let f = lo; f <= hi; f++) {
     const r = at(f) - at(f - 3);
@@ -64,19 +65,34 @@ export function analyze(take, song, { tolMs = 25 } = {}) {
   };
 
   const sig = take.hits.length ? envelope(take.audio) : null;
-  const rows = take.hits.map((h, i) => ({
-    i, voice: GM_DRUM_MAP[h.note] ?? null, vel: h.vel,
-    onsetSec: onsetOf(sig, secOf(h.beat)),
-  }));
+  // Each search window stops halfway to the neighbouring MIDI times, so the
+  // two strokes of a tight flam find their own attacks.
+  const times = [...new Set(take.hits.map((h) => secOf(h.beat)))].sort((a, b) => a - b);
+  const rows = take.hits.map((h, i) => {
+    const t = secOf(h.beat), k = times.indexOf(t);
+    const from = k > 0 ? Math.max(t - SEARCH, (times[k - 1] + t) / 2) : t - SEARCH;
+    const to = k < times.length - 1 ? Math.min(t + SEARCH, (t + times[k + 1]) / 2) : t + SEARCH;
+    return { i, voice: GM_DRUM_MAP[h.note] ?? null, vel: h.vel, onsetSec: onsetOf(sig, t, from, to) };
+  });
   const order = [...rows].sort((a, b) => a.onsetSec - b.onsetSec || a.i - b.i);
+
+  // A constant lag (input delay, a player sitting behind the click) must come
+  // off before steps are chosen, or a 60 ms lag reads as all off-grid. Each
+  // onset's phase within its own step, averaged on the circle by velocity.
+  let cos = 0, sin = 0, stepSum = 0, wSum = 0;
+  for (const r of rows) {
+    const beat = beatOf(r.onsetSec), sub = subAt(beat), a = 2 * Math.PI * beat * sub, w = r.vel || 1;
+    cos += w * Math.cos(a); sin += w * Math.sin(a); stepSum += (w * spb) / sub; wSum += w;
+  }
+  const lag = wSum && (Math.atan2(sin, cos) / (2 * Math.PI)) * (stepSum / wSum);
+  const placed = (r) => beatOf(r.onsetSec - lag);
 
   const groups = [];
   order.forEach((r, k) => {
     const prev = order[k - 1];
-    const step = prev && spb / subAt(beatOf(prev.onsetSec));
+    const step = prev && spb / subAt(placed(prev));
     const join = prev && (r.onsetSec - prev.onsetSec <= GROUP ||
-      (r.onsetSec - prev.onsetSec < RIGID * step &&
-        nearest(beatOf(r.onsetSec)) === nearest(beatOf(prev.onsetSec))));
+      (r.onsetSec - prev.onsetSec < RIGID * step && nearest(placed(r)) === nearest(placed(prev))));
     if (join) groups.at(-1).push(r);
     else groups.push([r]);
   });
@@ -85,7 +101,7 @@ export function analyze(take, song, { tolMs = 25 } = {}) {
   const plan = groups.map((members, g) => {
     const lead = members.reduce((a, b) => (b.vel > a.vel ? b : a));
     members.forEach((r) => Object.assign(r, { group: g, lead: r === lead }));
-    const beat = beatOf(lead.onsetSec), sub = subAt(beat), grid = nearest(beat);
+    const beat = placed(lead), sub = subAt(beat), grid = nearest(beat);
     let target = grid;
     if (Math.abs(beat - grid) > OFF_GRID / sub) {
       const near = [Math.floor(beat * sub) / sub, Math.ceil(beat * sub) / sub]
@@ -96,9 +112,14 @@ export function analyze(take, song, { tolMs = 25 } = {}) {
     return { members, lead, gridSec: target === null ? null : secOf(target), target };
   });
 
+  // The slide is the mean miss of the anchors already within tolerance, so
+  // the hits that need fixing do not drag the ones that do not.
   const gridded = plan.filter((p) => p.gridSec !== null);
-  const offsetSec = gridded.length
-    ? -gridded.reduce((s, p) => s + p.lead.onsetSec - p.gridSec, 0) / gridded.length : 0;
+  let offsetSec = lag ? -lag : 0;
+  for (let pass = 0; pass < 2; pass++) {
+    const near = gridded.filter((p) => Math.abs(p.lead.onsetSec + offsetSec - p.gridSec) * 1000 <= tolMs);
+    if (near.length) offsetSec = -near.reduce((s, p) => s + p.lead.onsetSec - p.gridSec, 0) / near.length;
+  }
 
   plan.forEach((p, g) => {
     if (p.gridSec === null) {
@@ -110,14 +131,14 @@ export function analyze(take, song, { tolMs = 25 } = {}) {
     const miss = p.lead.onsetSec + offsetSec - p.gridSec;
     const move = targetSec - (p.lead.onsetSec + offsetSec);
     const first = p.members[0].onsetSec, last = p.members.at(-1).onsetSec;
-    const prevLast = g > 0 ? plan[g - 1].members.at(-1).onsetSec : null;
+    const prev = plan[g - 1]?.members, prevLast = prev ? prev.at(-1).onsetSec : null;
     const nextFirst = g < plan.length - 1 ? plan[g + 1].members[0].onsetSec : null;
     let status = "fix", why;
     if (Math.abs(miss) * 1000 <= tolMs) status = "ok";
     else if (Math.abs(miss) > MAX_MOVE) [status, why] = ["retake", "too far"];
     else if ((prevLast !== null && first + move - prevLast <= NEIGHBOUR) ||
       (nextFirst !== null && nextFirst - (last + move) <= NEIGHBOUR)) [status, why] = ["retake", "crowded"];
-    else if (move > 0 && prevLast !== null && first - prevLast < MIN_DECAY + PRE_CUT) {
+    else if (move > 0 && prev && first - prev[0].onsetSec < HEAD + MIN_DECAY) {
       [status, why] = ["retake", "short decay"];
     }
     p.members.forEach((r) => Object.assign(r, {

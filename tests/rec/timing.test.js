@@ -7,9 +7,10 @@ const song = {
   name: "Test", bpm: BPM,
   parts: [{ label: "Snare", bars: 2, pattern: { sub: 4, beats: 4, tracks: { snare: "x".repeat(16) } } }],
 };
-const take = (hits) => ({ ...makeTake({ rate: RATE, bpm: BPM, hits }), startBeat: 0, bpm: BPM });
-// One snare hit per 16th of beats 0-3, on time unless miss() says otherwise.
-const run16 = (miss = () => 0) => Array.from({ length: 16 }, (_, k) => ({ beat: k / 4, missMs: miss(k), seed: k + 1 }));
+const take = (hits, bpm = BPM) => ({ ...makeTake({ rate: RATE, bpm, hits }), startBeat: 0, bpm });
+// One snare hit per 16th for four beats from `from`, on time unless miss() says otherwise.
+const run16 = (miss = () => 0, from = 0) =>
+  Array.from({ length: 16 }, (_, k) => ({ beat: from + k / 4, missMs: miss(k), seed: k + 1 }));
 const statuses = (res) => res.hits.map((h) => h.status);
 
 describe("analyze", () => {
@@ -29,6 +30,25 @@ describe("analyze", () => {
     const res = analyze(take(run16(() => 40)), song);
     expect(Math.abs(res.offsetSec + 0.04)).toBeLessThan(0.001);
     expect(statuses(res).every((s) => s === "ok")).toBe(true);
+  });
+
+  // Hi-hats, so no written note can rescue an off-grid hit. Starts at beat 1
+  // so an early first hit still lands inside the audio.
+  for (const lagMs of [80, -70]) {
+    it(`slides a ${lagMs} ms lag off before choosing steps`, () => {
+      const t = take(run16(() => lagMs, 1));
+      t.hits.forEach((h) => (h.note = 42));
+      const res = analyze(t, song);
+      expect(Math.abs(res.offsetSec + lagMs / 1000)).toBeLessThan(0.001);
+      expect(statuses(res).every((s) => s === "ok")).toBe(true);
+    });
+  }
+
+  it("keeps the slide off the hits that need fixing", () => {
+    const res = analyze(take([...run16(), { beat: 4.5, missMs: 45, seed: 50 }]), song);
+    expect(Math.abs(res.offsetSec)).toBeLessThan(0.0005);
+    res.hits.slice(0, 16).forEach((h) => expect(Math.abs(h.missMs)).toBeLessThan(1));
+    expect(res.hits[16].status).toBe("fix");
   });
 
   it("fixes one hit 45 ms late", () => {
@@ -63,8 +83,15 @@ describe("analyze", () => {
     expect(Math.abs(m.targetSec - 2.5 * SPB)).toBeLessThan(1e-9);
   });
 
+  it("finds both attacks of a tight flam", () => {
+    const t = take([...run16().filter((h) => h.beat !== 2.5), { beat: 2.5, seed: 98 }, { beat: 2.5, missMs: 12, seed: 99 }]);
+    t.hits[15].vel = 60;
+    const res = analyze(t, song);
+    expect(Math.abs(res.hits[16].onsetSec - res.hits[15].onsetSec - 0.012)).toBeLessThan(0.0015);
+  });
+
   it("leaves a deliberate off-grid hit as played", () => {
-    const t = take([{ beat: 0 }, { beat: 1 }, { beat: 1.375, seed: 7 }, { beat: 2 }]);
+    const t = take([{ beat: 0 }, { beat: 1 }, { beat: 1.4, seed: 7 }, { beat: 2 }]);
     t.hits[2].note = 42; // hi-hat: nothing written for it in this song
     const res = analyze(t, song);
     expect(res.hits[2]).toMatchObject({ status: "asplayed", targetSec: null, voice: "hat" });
@@ -72,7 +99,7 @@ describe("analyze", () => {
   });
 
   it("snaps an off-grid hit to a written note of its voice within half a step", () => {
-    const t = take([{ beat: 0 }, { beat: 1 }, { beat: 1.375, seed: 7 }, { beat: 2 }]);
+    const t = take([{ beat: 0 }, { beat: 1 }, { beat: 1.4, seed: 7 }, { beat: 2 }]);
     const res = analyze(t, song);
     expect(res.hits[2].status).not.toBe("asplayed");
     expect(Math.abs(res.hits[2].targetSec - 1.5 * SPB)).toBeLessThan(1e-9);
@@ -115,6 +142,20 @@ describe("analyze", () => {
     expect(crowded.hits.at(-2).status).toBe("ok");
     expect(crowded.hits.at(-1)).toMatchObject({ status: "retake", why: "crowded" });
     expect(analyze(build([...others, hit(2, 33)]), song).hits.at(-1).status).toBe("fix");
+  });
+
+  // At 56 bpm a 32nd is 134 ms. Moving a hit later lengthens the decay before
+  // it, which needs 70 ms of untouched head plus 35 ms to stretch: 105 ms.
+  const song32 = { ...song, parts: [{ ...song.parts[0], pattern: { sub: 8, beats: 4, tracks: { snare: "x".repeat(32) } } }] };
+  const run32 = (earlyMs) => Array.from({ length: 16 }, (_, k) => ({ beat: 1 + k / 8, missMs: k === 8 ? -earlyMs : 0, seed: k + 1 }));
+  it("asks for a retake when a late move has no decay to lengthen", () => {
+    const res = analyze(take(run32(30), 56), song32); // 104 ms after the previous hit
+    expect(res.hits[8]).toMatchObject({ status: "retake", why: "short decay" });
+  });
+
+  it("fixes the same early hit when 105 ms of decay is there", () => {
+    const res = analyze(take(run32(27), 56), song32); // 107 ms after the previous hit
+    expect(res.hits[8].status).toBe("fix");
   });
 
   it("groups a kick and crash on the same step", () => {
