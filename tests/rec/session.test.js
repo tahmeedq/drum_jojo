@@ -13,7 +13,7 @@ import { on } from "../../src/engine/state.js";
 import { Audio } from "../../src/engine/audio/engine.js";
 import {
   Session, toKept, canKeep, covers, touches, overlapping, leadStart, analyzeTake, exportSection, exportSong,
-  fixLeave, relabel, listenFrom, sectionIn,
+  fixLeave, relabel, listenFrom, sectionIn, copyKeptTo,
 } from "../../src/engine/rec/session.js";
 
 const BPM = 75, RATE = 48000, SPB = 60 / BPM;
@@ -415,5 +415,40 @@ describe("Session", () => {
     const out = exportSong([await getKept(sectionKey(song.name, verse))], song);
     expect(out.chans[0].length).toBe(Math.round(6 * 4 * SPB * RATE)); // 5 bars and the last one's ring-out
     expect(Math.abs(firstSound(out.chans[0]) / RATE - 8 * SPB - 0.002)).toBeLessThan(0.0005);
+  });
+});
+
+describe("copyKeptTo", () => {
+  const song4 = { name: "C", bpm: 75, parts: Array.from({ length: 6 }, (_, i) => ({ label: `P · ${i + 1}`, bars: 1, pattern: { sub: 4, beats: 4, tracks: { hat: "x".repeat(16) } } })) };
+  const kept = (firstBar, leadBeats) => ({
+    key: `C|${firstBar}|${firstBar}`, songName: "C", sec: { name: "x", start: firstBar - 1, end: firstBar - 1, firstBar, lastBar: firstBar, bars: 1 },
+    bpm: 75, beats: 4, rate: 1000, chans: [Float32Array.from({ length: Math.round((leadBeats + 8) * 800) }, (_, i) => i)],
+    startBeat: (firstBar - 1) * 4 - leadBeats, leadBeats,
+    hits: [{ note: 38, vel: 90, beat: (firstBar - 1) * 4 - 1 }, { note: 38, vel: 90, beat: (firstBar - 1) * 4 }, { note: 38, vel: 90, beat: (firstBar - 1) * 4 + 2 }],
+    leave: [2], fixed: true, tolMs: 25,
+  });
+
+  it("moves a kept take by whole bars with the same sound", () => {
+    const k = kept(1, 0), c = copyKeptTo({ ...k, hits: k.hits.slice(1), leave: [1] }, song4, 3);
+    expect(c.sec).toMatchObject({ firstBar: 3, lastBar: 3, start: 2, end: 2 });
+    expect(c.key).toBe("C|3|3");
+    expect(c.startBeat).toBe(8);
+    expect(c.hits.map((h) => h.beat)).toEqual([8, 10]);
+    expect(c.chans[0]).toBe(k.chans[0]);
+    expect(c.leave).toEqual([1]);
+  });
+
+  it("cuts a lead-in that would start before bar 1", () => {
+    const k = kept(3, 4), c = copyKeptTo(k, song4, 1);
+    expect(c.startBeat).toBe(0);
+    expect(c.leadBeats).toBe(0);
+    expect(c.chans[0][0]).toBe(3200);
+    expect(c.hits.map((h) => h.beat)).toEqual([0, 2]);
+    expect(c.leave).toEqual([1]);
+  });
+
+  it("refuses bars the song does not have", () => {
+    expect(() => copyKeptTo(kept(1, 0), song4, 7)).toThrow("not in this song");
+    expect(() => copyKeptTo(kept(1, 0), song4, 0)).toThrow("not in this song");
   });
 });

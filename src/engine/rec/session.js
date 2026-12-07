@@ -19,7 +19,7 @@ import { trigger } from "../audio/voices.js";
 import { analyze } from "./timing.js";
 import { fixTake } from "./fix.js";
 import { sectionAudio, songAudio, sectionFileName, songFileName } from "./exporter.js";
-import { barOfPart, beatsPerBar, sectionKey } from "./sections.js";
+import { barOfPart, beatsPerBar, sectionKey, rangeSection } from "./sections.js";
 import { listKept, replaceKept, deleteKept } from "./db.js";
 import { barsFromHits, canWrite, applyWritten, clearWritten, writtenIn } from "./written.js";
 
@@ -165,6 +165,29 @@ export function toKept(take, sec, song, { fixed = true, leave = [], tolMs = 25 }
     key: sectionKey(song.name, sec), songName: song.name, sec,
     bpm: take.bpm, beats: bpb, rate, chans, startBeat: start, leadBeats: from - start,
     hits, leave: [...leave].filter((i) => idx.has(i)).map((i) => idx.get(i)), fixed, tolMs,
+  };
+}
+
+// The same kept take placed at another bar (the beat repeats there): same
+// sound, same hits, moved by whole bars. A lead-in that would reach back
+// before bar 1 is cut off. Throws when the bars do not exist in the song.
+export function copyKeptTo(kept, song, firstBar) {
+  const count = kept.sec.lastBar - kept.sec.firstBar + 1, lastBar = firstBar + count - 1;
+  const start = song.parts.findIndex((_, i) => barOfPart(song, i) === firstBar);
+  const end = song.parts.findIndex((_, i) => barOfPart(song, i + 1) - 1 === lastBar);
+  if (!Number.isInteger(firstBar) || start < 0 || end < start) throw new Error(`Bars ${firstBar}-${lastBar} are not in this song`);
+  const sec = rangeSection(song, start, end), spb = 60 / kept.bpm;
+  const by = (firstBar - kept.sec.firstBar) * kept.beats;
+  const cut = Math.max(0, -(kept.startBeat + by)), n = Math.round(cut * spb * kept.rate);
+  const hits = [], idx = new Map();
+  kept.hits.forEach((h, i) => {
+    if (h.beat + by >= -HALF16) { idx.set(i, hits.length); hits.push({ ...h, beat: h.beat + by }); }
+  });
+  return {
+    ...kept, key: sectionKey(song.name, sec), sec,
+    startBeat: kept.startBeat + by + cut, leadBeats: kept.leadBeats - cut,
+    chans: n ? kept.chans.map((c) => c.slice(n)) : kept.chans,
+    hits, leave: kept.leave.filter((i) => idx.has(i)).map((i) => idx.get(i)),
   };
 }
 
@@ -372,6 +395,21 @@ export const Session = {
     keptTakes.add(take);
     emit("keptChanged", { songName: song.name });
     return kept;
+  },
+
+  // Places a copy of a kept take at `firstBar`. Bars that already hold a
+  // kept take are refused: remove that one first.
+  async copyKept(kept, firstBar) {
+    sync();
+    const song = S.song;
+    if (!song || kept.songName !== song.name) throw new Error("This take belongs to another song");
+    const copy = { ...copyKeptTo(kept, song, firstBar), savedAt: Date.now() };
+    if (copy.sec.firstBar === kept.sec.firstBar) throw new Error("That is where this take already is");
+    const taken = overlapping(await listKept(song.name), copy.sec)[0];
+    if (taken) throw new Error(`Bars ${taken.sec.firstBar}-${taken.sec.lastBar} already have a kept take. Remove it first.`);
+    await replaceKept(copy.key, copy, []);
+    emit("keptChanged", { songName: song.name });
+    return copy;
   },
 
   async removeKept(kept) {

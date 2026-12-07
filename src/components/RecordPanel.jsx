@@ -45,6 +45,7 @@ export default function RecordPanel() {
   const [err, setErr] = useState("");
   const [confirm, setConfirm] = useState(false);   // Keep would replace kept takes: asking
   const [removing, setRemoving] = useState(null);  // key of the kept take whose removal is being asked
+  const [copyBar, setCopyBar] = useState({});      // kept key -> the bar typed into "Copy to bar"
   const [writing, setWriting] = useState(null);    // key of the kept take whose "written part" is being asked
   const [busy, setBusy] = useState(false);
   const opts = useRef(new WeakMap());             // take -> { fixed, leave }: per take, default fix on
@@ -186,6 +187,12 @@ export default function RecordPanel() {
                   <button className="mini" onClick={() => setRemoving(null)}>No</button>
                 </span>
               : <Act why={recWhy} onClick={() => setRemoving(k.key)}>Remove kept take</Act>}
+            <span className="rec-act recp-copy">
+              <label>Copy to bar <input type="number" min="1" value={copyBar[k.key] ?? ""} aria-label="Bar to copy this take to"
+                onChange={(e) => setCopyBar({ ...copyBar, [k.key]: e.target.value })} /></label>
+              <Act why={recWhy || (busy ? "Saving…" : copyBar[k.key] ? "" : "Type a bar number")}
+                onClick={() => run(() => Session.copyKept(k, +copyBar[k.key])).then(() => setCopyBar({ ...copyBar, [k.key]: "" }))}>Copy</Act>
+            </span>
             {writing === k.key
               ? <span className="rec-confirm">
                   <span>Replace the written part for bars {bars(k.sec)} with what you played?</span>
