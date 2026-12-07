@@ -14,6 +14,12 @@ export const backingOffsetSec = (beat, bpm, offsetMs) => beat * 60 / bpm + offse
 export const isJump = (prev, g) => Math.abs(g.beat - (prev.beat + prev.stepBeats)) > 1e-6;
 // Start on the straight grid: a swung step's `time` is late, its beat is not.
 export const startPoint = (g, bpm, offsetMs) => ({ when: g.gridTime, offset: backingOffsetSec(g.beat, bpm, offsetMs) });
+// Listen-back from `beat` at ctx time `when`: a file that starts after bar 1
+// (negative offset) waits for its own sample 0.
+export function listenPoint(when, beat, bpm, offsetMs) {
+  const offset = backingOffsetSec(beat, bpm, offsetMs);
+  return offset < 0 ? { when: when - offset, offset: 0 } : { when, offset };
+}
 
 const OFF_TEMPO = "Song audio only plays at the song's own tempo";
 
@@ -127,6 +133,18 @@ export const Backing = {
     await putBacking(song, { fileName, ...rec, offsetMs: ms });   // throws with plain words; nothing changed
     if (seq === loadSeq) offsetMs = ms;  // the next step restarts at the new offset
     emit("backing", state());
+  },
+
+  // The song from `beat`, on its own source started at ctx time `when`, with
+  // the transport stopped. Returns its stop function: a no-op when there is
+  // nothing to play (no file, another song, or a tempo the file can't follow).
+  playFrom(when, beat, bpm) {
+    if (!loaded() || !S.song || S.song.name !== song || bpm !== S.song.bpm) return () => {};
+    const b = buffer(), p = listenPoint(when, beat, bpm, offsetMs);
+    if (p.offset >= b.duration) return () => {};
+    const s = Audio.ctx.createBufferSource();
+    s.buffer = b; s.connect(Audio.backingGain); s.start(p.when, p.offset);
+    return () => { try { s.stop(); } catch (e) {} };
   },
 
   setVolume(v) { if (Audio.backingGain) Audio.backingGain.gain.value = v / 100; },

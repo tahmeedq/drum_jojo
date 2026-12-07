@@ -13,6 +13,7 @@ import { play, stop, setSongLoop } from "../core/scheduler.js";
 import { Recorder, takes, tailEnd } from "../midi/recorder.js";
 import { Audio } from "../audio/engine.js";
 import { wavBytes } from "../audio/input.js";
+import { Backing } from "../audio/backing.js";
 import { trigger } from "../audio/voices.js";
 import { analyze } from "./timing.js";
 import { fixTake } from "./fix.js";
@@ -54,32 +55,38 @@ export function canKeep(take, sec, song) {
   return { ok: true };
 }
 
-// fixTake's guard decides what moves: a hit it holds is a retake, not a fix.
-export function relabel(a, held) {
-  if (!held.length) return a;
+// fixTake's guard decides what moves: a hit it holds is a retake, not a fix,
+// and a fix the user leaves as played is `left`. Summary counts as it moves.
+export function relabel(a, held, left = new Set()) {
   const h = new Set(held);
-  const hits = a.hits.map((r) => {
-    if (!h.has(r.i)) return r;
-    const { pin, ...rest } = r;
-    return { ...rest, status: "retake", why: CANT_MOVE };
-  });
-  const summary = { total: hits.length, ok: 0, fix: 0, retake: 0, asplayed: 0 };
-  hits.forEach((r) => summary[r.status]++);
+  const hits = a.hits.map((r) => (h.has(r.i) ? { ...r, status: "retake", why: CANT_MOVE }
+    : r.status === "fix" && left.has(r.i) ? { ...r, left: true } : r));
+  const summary = { total: hits.length, ok: 0, fix: 0, retake: 0, asplayed: 0, left: 0 };
+  hits.forEach((r) => summary[r.left ? "left" : r.status]++);
   return { ...a, hits, summary };
 }
 
-// analyze() with the section's first bar line pinned, relabelled by the fix's
-// own guard. A take without kit sound is measured on its MIDI times alone.
-export function analyzeTake(take, sec, song, tolMs) {
+// The leave set fixTake gets: the user's, or with Fix off every fix but the
+// pin; widened to whole groups, and never the pin's group, so an exported
+// file never starts inside an attack.
+export function fixLeave(a, { fixed = true, leave = [] } = {}) {
+  const want = new Set(fixed ? leave : a.hits.filter((h) => h.status === "fix" && !h.pin).map((h) => h.i));
+  const pins = new Set(a.hits.filter((h) => h.pin).map((h) => h.group));
+  const groups = new Set(a.hits.filter((h) => want.has(h.i) && !pins.has(h.group)).map((h) => h.group));
+  return new Set(a.hits.filter((h) => groups.has(h.group)).map((h) => h.i));
+}
+
+// analyze() with the section's first bar line pinned, then fixTake() with the
+// leave set; the labels are what that fix did. A take without kit sound is
+// measured on its MIDI times alone (and nothing moves).
+export function fixRun(take, sec, song, tolMs, opts) {
   const audio = take.audio && take.audio.chans ? take.audio : NO_AUDIO;
   const pinSec = sec ? ((sectionBeats(sec, song).from - take.startBeat) * 60) / (take.bpm || song.bpm) : null;
   const a = analyze({ ...take, audio }, song, { tolMs, pinSec });
-  return relabel(a, fixTake(audio, a).held);
+  const left = fixLeave(a, opts), out = fixTake(audio, a, { leave: left });
+  return { analysis: relabel(a, out.held, left), chans: out.chans };
 }
-
-// With Fix off only the bar-line pin moves.
-export const fixLeave = (a, { fixed, leave }) => new Set(fixed ? leave
-  : a.hits.filter((h) => h.status === "fix" && !h.pin).map((h) => h.i));
+export const analyzeTake = (take, sec, song, tolMs, opts) => fixRun(take, sec, song, tolMs, opts).analysis;
 
 // What Keep stores: the raw take from its lead-in (at most 2 bars) to the end
 // of its ring-out (at most a bar), and everything needed to redo the fix. A
@@ -113,8 +120,14 @@ export function toKept(take, sec, song, { fixed = true, leave = [], tolMs = 25 }
 // The kept take's audio as it goes out: fixed, or with only the pin when Fix is off.
 export function keptAudio(kept, song) {
   const take = { startBeat: kept.startBeat, bpm: kept.bpm, hits: kept.hits, audio: { rate: kept.rate, chans: kept.chans } };
-  const a = analyzeTake(take, kept.sec, song, kept.tolMs);
-  return { rate: kept.rate, chans: fixTake(take.audio, a, { leave: fixLeave(a, kept) }).chans };
+  return { rate: kept.rate, chans: fixRun(take, kept.sec, song, kept.tolMs, kept).chans };
+}
+
+// Where listen-back starts: the song beat of `fromBar` (inside the take), and
+// that point's time into the take's audio.
+export function listenFrom(take, song, fromBar) {
+  const beat = Math.min(take.endBeat, Math.max(take.startBeat, fromBar ? (fromBar - 1) * beatsPerBar(song) : take.startBeat));
+  return { beat, takeOffset: ((beat - take.startBeat) * 60) / take.bpm };
 }
 
 export const exportSection = (kept, song) => sectionAudio({ ...kept, chans: keptAudio(kept, song).chans });
@@ -127,7 +140,7 @@ export const exportSong = (keptList, song) => songAudio(
 /* ---- side effects ---- */
 
 let rec = null;           // what recording changed: { loop, mute, armed } to put back
-let lv = null;            // listen-back: { q, i, end, src, timer }
+let lv = null;            // listen-back: { q, i, end, src, stopSong, timer }
 const cache = new WeakMap();  // take -> { key, a }
 
 function download(chans, rate, name) {
@@ -179,12 +192,14 @@ export const Session = {
     return S.song ? takes.filter((t) => t.name === S.song.name && covers(t, sec, S.song)) : [];
   },
 
-  // null while the take's audio is still coming in.
-  analysis(take, sec = Session.section) {
+  // null while the take's audio is still coming in. The labels are what an
+  // export with this leave set does.
+  analysis(take, sec = Session.section, { leave = [] } = {}) {
     if (take.audio === "pending") return null;
-    const key = `${store.recTolMs}|${sec ? sectionKey(S.song.name, sec) : ""}`, hit = cache.get(take);
+    const key = `${store.recTolMs}|${sec ? sectionKey(S.song.name, sec) : ""}|${[...leave].sort((x, y) => x - y)}`;
+    const hit = cache.get(take);
     if (hit && hit.key === key) return hit.a;
-    const a = analyzeTake(take, sec, S.song, store.recTolMs);
+    const a = analyzeTake(take, sec, S.song, store.recTolMs, { fixed: true, leave });
     cache.set(take, { key, a });
     return a;
   },
@@ -218,24 +233,25 @@ export const Session = {
     download(out.chans, out.rate, songFileName(song.name));
   },
 
-  // The take's own sound, raw or fixed, from `fromBar`, with the click if it
-  // is on. The song audio is not mixed in: it only plays off the transport.
+  // The take's own sound, raw or fixed, from `fromBar`, with the song audio
+  // and the click if they are on, all started together on the audio clock.
+  // The transport stays stopped.
   listen(take, sec = Session.section, { fixed = false, leave = [], fromBar = null } = {}) {
     Session.stopListen();
     if (S.playing || !take.audio || !take.audio.chans) return;
     Recorder.stopPreview();
     Audio.init(); Audio.resume();
     const bpb = beatsPerBar(S.song), spb = 60 / take.bpm, { rate } = take.audio;
-    const chans = fixed ? fixTake(take.audio, Session.analysis(take, sec), { leave: new Set(leave) }).chans : take.audio.chans;
-    const from = Math.max(take.startBeat, fromBar ? (fromBar - 1) * bpb : take.startBeat);
-    const offset = (from - take.startBeat) * spb, t0 = Audio.now() + 0.15;
+    const chans = fixed ? fixRun(take, sec, S.song, store.recTolMs, { fixed: true, leave }).chans : take.audio.chans;
+    const { beat: from, takeOffset } = listenFrom(take, S.song, fromBar), t0 = Audio.now() + 0.15;
     const buf = Audio.ctx.createBuffer(chans.length, chans[0].length, rate);
     chans.forEach((c, k) => buf.copyToChannel(c, k));
     const src = Audio.ctx.createBufferSource();
-    src.buffer = buf; src.connect(Audio.master); src.start(t0, offset);
+    src.buffer = buf; src.connect(Audio.master); src.start(t0, takeOffset);
+    const stopSong = Backing.playFrom(t0, from, take.bpm);
     const q = [];
     if (S.click) for (let b = Math.ceil(from - 1e-9); b < take.endBeat; b++) q.push({ time: t0 + (b - from) * spb, accent: b % bpb === 0 });
-    lv = { q, i: 0, src, end: t0 + buf.duration - offset, timer: setInterval(pump, 25) };
+    lv = { q, i: 0, src, stopSong, end: t0 + buf.duration - takeOffset, timer: setInterval(pump, 25) };
     pump();
     emit("recListen", { take, fixed });
   },
@@ -244,6 +260,7 @@ export const Session = {
     if (!lv) return;
     clearInterval(lv.timer);
     try { lv.src.stop(); } catch (e) {}
+    lv.stopSong();
     lv = null;
     emit("recListen", { take: null, fixed: false });
   },

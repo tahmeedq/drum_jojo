@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { backingOffsetSec, isJump, startPoint } from "../../src/engine/audio/backing.js";
+import { backingOffsetSec, isJump, startPoint, listenPoint } from "../../src/engine/audio/backing.js";
 
 describe("backing offset", () => {
   it("is the song beat in seconds at the song's own tempo", () => {
@@ -47,5 +47,17 @@ describe("backing start point", () => {
   });
   it("applies the per-song offset", () => {
     expect(startPoint({ time: 2, gridTime: 2, beat: 8, stepBeats: 0.25 }, 75, -50).offset).toBeCloseTo(6.35, 9);
+  });
+});
+
+describe("listen-back start", () => {
+  it("plays the song from a bar's beat at the given time", () => {
+    expect(listenPoint(10, 8, 75, 0)).toEqual({ when: 10, offset: 6.4 });
+    expect(listenPoint(10, 8, 75, 20).offset).toBeCloseTo(6.42, 9);
+  });
+  it("waits for a file that starts after bar 1", () => {
+    const p = listenPoint(10, 0, 75, -50);
+    expect(p.offset).toBe(0);
+    expect(p.when).toBeCloseTo(10.05, 9);
   });
 });

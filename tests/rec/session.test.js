@@ -7,9 +7,11 @@ import { takes } from "../../src/engine/midi/recorder.js";
 import { sectionsOf, sectionKey } from "../../src/engine/rec/sections.js";
 import { sectionAudio } from "../../src/engine/rec/exporter.js";
 import { analyze } from "../../src/engine/rec/timing.js";
+import { fixTake } from "../../src/engine/rec/fix.js";
 import { getKept, deleteKept } from "../../src/engine/rec/db.js";
 import {
   Session, toKept, canKeep, covers, leadStart, analyzeTake, exportSection, exportSong,
+  fixLeave, relabel, listenFrom,
 } from "../../src/engine/rec/session.js";
 
 const BPM = 75, RATE = 48000, SPB = 60 / BPM;
@@ -101,6 +103,17 @@ describe("toKept", () => {
   });
 });
 
+describe("listenFrom", () => {
+  const t = takeAt(4, [], { endBeat: 16 });
+  it("starts at a bar inside the take, that far into its audio", () => {
+    expect(listenFrom(t, song, 3)).toEqual({ beat: 8, takeOffset: 4 * SPB });
+  });
+  it("starts at the take's start for no bar or a bar before it", () => {
+    expect(listenFrom(t, song, null)).toEqual({ beat: 4, takeOffset: 0 });
+    expect(listenFrom(t, song, 1)).toEqual({ beat: 4, takeOffset: 0 });
+  });
+});
+
 describe("analysis", () => {
   beforeEach(() => { S.song = song; store.recTolMs = 25; });
 
@@ -122,6 +135,62 @@ describe("analysis", () => {
     expect(Session.analysis(t, verse)).toBe(a);
     store.recTolMs = 30;
     expect(Session.analysis(t, verse)).not.toBe(a);
+  });
+
+  // Hit 4 late and hit 5 early pull toward each other: the fix cannot move
+  // both, but leaving 4 as played leaves room for 5.
+  const pair = () => {
+    const one = { ...song, parts: [part("Snare", 2)] };
+    const hits = [1, 2, 3, 3.75, { beat: 4.25, missMs: 42 }, { beat: 4.5, missMs: -38 }, 4.75, 5.5, 6, 7]
+      .map((h, k) => ({ seed: k + 1, ...(typeof h === "number" ? { beat: h } : h) }));
+    return { one, t: takeAt(0, hits, { endBeat: 8 }) };
+  };
+
+  it("labels follow the leave set: leaving one hit lets its neighbour move", () => {
+    const { one, t } = pair();
+    S.song = one;
+    const all = Session.analysis(t, null);
+    expect(all.hits[5]).toMatchObject({ status: "retake", why: "can't move cleanly" });
+    expect(all.hits[4].status).toBe("fix");
+    const left = Session.analysis(t, null, { leave: [4] });
+    expect(left.hits[4]).toMatchObject({ status: "fix", left: true });
+    expect(left.hits[5].status).toBe("fix");
+    expect(left.summary).toMatchObject({ fix: 1, left: 1, retake: 0 });
+  });
+
+  it("labels are what fixTake does, for every leave set", () => {
+    const { one, t } = pair();
+    S.song = one;
+    const raw = analyze(t, one);
+    for (const leave of [[], [4], [5], [4, 5], [0, 5]]) {
+      const a = Session.analysis(t, null, { leave });
+      const out = fixTake(t.audio, raw, { leave: new Set(leave) });
+      expect(a.hits.filter((h) => h.why === "can't move cleanly").map((h) => h.i)).toEqual(out.held);
+      expect(new Set(a.hits.filter((h) => h.status === "fix" && !h.left).map((h) => h.group)).size).toBe(out.moved);
+    }
+  });
+
+  it("caches per leave set", () => {
+    const { one, t } = pair();
+    S.song = one;
+    const a = Session.analysis(t, null, { leave: [4] });
+    expect(Session.analysis(t, null, { leave: [4] })).toBe(a);
+    expect(Session.analysis(t, null)).not.toBe(a);
+  });
+
+  it("never leaves the bar-line pin, Fix on or off", () => {
+    const a = analyze(takeAt(4, quarters(4, -8)), song, { pinSec: 4 * SPB });
+    expect(a.hits[4].pin).toBe(true);
+    expect(fixLeave(a, { fixed: true, leave: [4, 6] })).toEqual(new Set([6]));
+    expect(fixLeave(a, { fixed: false, leave: [4] }).has(4)).toBe(false);
+    const shown = Session.analysis(takeAt(4, quarters(4, -8)), verse, { leave: [4] });
+    expect(shown.hits[4]).toMatchObject({ status: "fix", pin: true });
+    expect(shown.hits[4].left).toBeUndefined();
+  });
+
+  it("keeps the pin flag on a pin the fix cannot place", () => {
+    const a = relabel({ hits: [{ i: 0, group: 0, status: "fix", pin: true }], summary: {} }, [0]);
+    expect(a.hits[0]).toMatchObject({ status: "retake", why: "can't move cleanly", pin: true });
   });
 
   it("waits for the audio", () => {
