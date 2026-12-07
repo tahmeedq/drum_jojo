@@ -40,7 +40,12 @@ export default function RecordPanel() {
   useBus("recListen", (d) => setHearing(d.take ? d : null));
   useBus("audioIn", (d) => setAin(d.on));
   useBus("recTake", (d) => { if (d.last) setChosen(null); });   // a new pass: show it
-  useBus("recSession", () => { setErr(""); setConfirm(false); });
+  // A new song clears the session's section: start this panel over too.
+  useBus("recSession", (d) => {
+    setConfirm(false);
+    if (d.section === null) { setPick(null); setChosen(null); setErr(""); }
+    else if (d.state === "recording") setErr("");
+  });
 
   if (!song) return null;
   const sections = sectionsOf(song), loop = songLoopRange(), loopSec = loop && rangeSection(song, loop.start, loop.end);
@@ -76,7 +81,11 @@ export default function RecordPanel() {
     setOpt({ leave: h.left ? o.leave.filter((j) => j !== i && group(j) !== h.group) : [...o.leave, i] });
   };
   // Pin the choice, or the panel would follow the playhead away from the takes.
-  const record = () => { setErr(""); setPick(choice ?? here); Session.start(sec); };
+  const record = () => {
+    setErr("");
+    const r = Session.start(sec);
+    if (r.ok) setPick(choice ?? here); else setErr(r.reason);
+  };
   const keep = () => run(() => Session.keep(take, sec, { fixed: o.fixed, leave: o.leave })).then(() => setConfirm(false));
   const can = take ? Session.canKeep(take, sec) : { ok: false, reason: "No take yet" };
   const playingLabel = (fixed) => (hearing && hearing.take === take && hearing.fixed === fixed ? "Stop" : null);
