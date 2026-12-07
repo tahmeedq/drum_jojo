@@ -125,7 +125,9 @@ export default function RecordPanel() {
     .then(() => setConfirm(false));
   const can = take ? Session.canKeep(take, sec) : { ok: false, reason: "No take yet" };
   // Keep must know what it replaces before it can ask.
-  const keepWhy = !can.ok ? can.reason : kept.loading ? "Checking for a kept take…" : busy ? "Saving…" : "";
+  // Nothing reads or writes kept audio mid-take: a store read on the main thread can stall the click.
+  const recWhy = Session.recording ? "Stop recording first" : "";
+  const keepWhy = recWhy || (!can.ok ? can.reason : kept.loading ? "Checking for a kept take…" : busy ? "Saving…" : "");
   const playing = (t, fixed) => hearing && hearing.take === t && hearing.fixed === fixed;
   const fixWhy = noHits ? "No MIDI hits" : "";   // the summary line above says the rest
 
@@ -172,17 +174,17 @@ export default function RecordPanel() {
             <Act why={S.playing ? "Stop the song to listen back" : ""} onClick={() => listenKept(k)}>
               {hearing && hearing.take === k ? "Stop" : "Listen"}
             </Act>
-            <Act why={busy ? "Saving…" : ""} onClick={() => run(() => Session.send(k))}>Send to GarageBand</Act>
+            <Act why={recWhy || (busy ? "Saving…" : "")} onClick={() => run(() => Session.send(k))}>Send to GarageBand</Act>
             {removing === k.key
               ? <span className="rec-confirm">
                   <span>Remove the kept take for bars {bars(k.sec)}?</span>
-                  <Act why={busy ? "Removing…" : ""} onClick={() => {
+                  <Act why={recWhy || (busy ? "Removing…" : "")} onClick={() => {
                     if (hearing && hearing.take === k) Session.stopListen();
                     run(() => Session.removeKept(k)).then(() => setRemoving(null));
                   }}>Yes</Act>
                   <button className="mini" onClick={() => setRemoving(null)}>No</button>
                 </span>
-              : <button className="mini" onClick={() => setRemoving(k.key)}>Remove kept take</button>}
+              : <Act why={recWhy} onClick={() => setRemoving(k.key)}>Remove kept take</Act>}
           </span>
         </div>
       ))}
@@ -213,7 +215,7 @@ export default function RecordPanel() {
 
       <div className="rec-actions">
         {!keptHere.length && <Act why="Keep a take of this section first">Send to GarageBand</Act>}
-        <Act why={kept.list.length ? "" : "Keep a take of a section first"} onClick={() => run(() => Session.sendSong())}>Send whole song so far</Act>
+        <Act why={recWhy || (kept.list.length ? "" : "Keep a take of a section first")} onClick={() => run(() => Session.sendSong())}>Send whole song so far</Act>
       </div>
 
       {(err || kept.err) && <div className="rec-status rec-err" role="alert">{err || kept.err}</div>}
