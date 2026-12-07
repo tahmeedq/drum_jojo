@@ -2,6 +2,8 @@ import { useRef, useState } from "react";
 import { S, emit } from "../engine/state.js";
 import { setSongPart, setSongLoop, songLoopRange } from "../engine/core/scheduler.js";
 import { useBus, useRenderOn } from "../hooks/useBus.js";
+import { useKept } from "../hooks/useKept.js";
+import { barOfPart } from "../engine/rec/sections.js";
 
 // Section name = label before " · " (e.g. "Verse 1 · 12" → "Verse 1"); bars without a
 // section (e.g. "Stop 26") stand alone.
@@ -11,6 +13,7 @@ export default function SongTimeline() {
   useRenderOn(["view", "songLoop"]);
   const [now, setNow] = useState(0);
   const anchor = useRef(null);            // first shift-clicked part while picking a range
+  const kept = useKept().list;
   useBus("partChanged", (d) => setNow(d.idx));
   useBus("transport", (d) => { if (!d.playing) setNow(songLoopRange() ? songLoopRange().start : 0); });
   if (!S.song) return null;
@@ -67,11 +70,14 @@ export default function SongTimeline() {
           const cls = "chip" + (i === now ? " now" : "") + (inLoop ? " loopin" : "") +
             (loop && (i === loop.start || i === loop.end) ? " loopedge" : "") +
             (anchor.current === i ? " loopanchor" : "");
+          // By bar, not part index: kept takes outlive edits to the part list.
+          const bar = barOfPart(S.song, i), isKept = kept.some((k) => bar >= k.sec.firstBar && bar <= k.sec.lastBar);
           return (
-            <button key={i} className={cls} onClick={(e) => pick(i, e)}
+            <button key={i} className={cls + (isKept ? " kept" : "")} onClick={(e) => pick(i, e)}
               title={`${p.label} — click to preview, shift-click to set loop range`}>
               <b>{p.label}</b>
               <small>{p.bars} bar{p.bars > 1 ? "s" : ""}</small>
+              {isKept && <small className="chip-kept">✓ take kept</small>}
             </button>
           );
         })}

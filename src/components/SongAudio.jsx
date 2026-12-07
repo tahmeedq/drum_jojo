@@ -4,6 +4,7 @@ import { Audio } from "../engine/audio/engine.js";
 import { Backing } from "../engine/audio/backing.js";
 import { store, saveStore } from "../engine/core/store.js";
 import { useRenderOn } from "../hooks/useBus.js";
+import "../styles/record.css";
 
 // The real song under song mode, from a file on this computer.
 export default function SongAudio() {
@@ -38,10 +39,8 @@ export default function SongAudio() {
       }
     }));
   };
-  const note = err || Backing.muteReason;
-
   return (
-    <div className="tp-group">
+    <div className="songaudio">
       <span className="tp-label">Song audio</span>
       <input ref={fileRef} type="file" accept="audio/*" hidden onChange={pick} />
       <button className="mini" disabled={busy} onClick={() => fileRef.current.click()}>
@@ -58,7 +57,8 @@ export default function SongAudio() {
           <span className="mixval">{vol}</span>
         </div>
       </>}
-      {note && <span className="swingval">{note}</span>}
+      {err ? <span className="rec-why rec-err" role="alert">{err}</span>
+        : Backing.muteReason && <span className="rec-why">{Backing.muteReason}</span>}
     </div>
   );
 }

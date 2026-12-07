@@ -1,0 +1,136 @@
+import { useEffect, useRef, useState } from "react";
+import { S } from "../engine/state.js";
+import { songLoopRange } from "../engine/core/scheduler.js";
+import { Session } from "../engine/rec/session.js";
+import { sectionsOf } from "../engine/rec/sections.js";
+import { getNotes, putNotes } from "../engine/rec/db.js";
+import { parseNotes, matchSections } from "../engine/rec/notes.js";
+import { useBus, useRenderOn } from "../hooks/useBus.js";
+import "../styles/record.css";
+
+/* Bandmates' note for the section the playhead is in, big enough to read from
+   the kit. During a recording lead-in it already shows the section to come.
+   Notes are keyed by section name and kept in this browser only. */
+export default function NotesStrip() {
+  useRenderOn(["view", "recSession"]);
+  const song = S.mode === "song" ? S.song : null, songName = song ? song.name : null;
+  const [idx, setIdx] = useState(S.songIdx);
+  const [notes, setNotes] = useState({});
+  const [err, setErr] = useState("");
+  const [edit, setEdit] = useState(null);       // { name, text } being typed; holds its section while the song moves on
+  const [pasting, setPasting] = useState(false);
+  const cancelled = useRef(false);   // Escape: a blur from the textarea going away must not save
+  useBus("partChanged", (d) => setIdx(d.idx));
+  useBus("transport", (d) => { if (!d.playing) setIdx(songLoopRange() ? songLoopRange().start : 0); });
+
+  useEffect(() => {
+    setErr(""); setEdit(null); setPasting(false); setNotes({}); setIdx(S.songIdx);
+    if (songName === null) return;
+    let live = true;
+    getNotes(songName).then((n) => live && setNotes(n), (e) => live && setErr(e.message));
+    return () => { live = false; };
+  }, [songName]);
+
+  if (!song) return null;
+  const sections = sectionsOf(song);
+  const lead = Session.recording && Session.section && idx < Session.section.start;
+  const sec = lead ? Session.section : sections.find((s) => idx >= s.start && idx <= s.end) || sections[0];
+  const name = sec ? sec.name : "";
+  const text = notes[name] || "";
+
+  // Resolves true once written; the panel shows the plain-words reason otherwise.
+  const save = (next) => {
+    setErr("");
+    return putNotes(songName, next).then(() => { setNotes(next); return true; }, (e) => { setErr(e.message); return false; });
+  };
+  const commit = () => {
+    if (edit === null || cancelled.current) return;
+    const next = { ...notes };
+    if (edit.text.trim()) next[edit.name] = edit.text; else delete next[edit.name];
+    setEdit(null);
+    if (edit.text !== (notes[edit.name] || "")) save(next);
+  };
+
+  return (
+    <section className="notes" aria-label="Section notes">
+      <div className="notes-head">
+        <span className="cal-lbl">{edit ? `Editing: ${edit.name}` : `${lead ? "Coming up: " : ""}${name}`}</span>
+        <button className="mini" onClick={() => setPasting((p) => !p)} aria-expanded={pasting}>
+          {pasting ? "Close paste box" : "Paste notes"}
+        </button>
+      </div>
+      {edit !== null ? (
+        <textarea className="notes-text notes-edit" autoFocus value={edit.text} aria-label={`Note for ${edit.name}`}
+          onChange={(e) => setEdit({ ...edit, text: e.target.value })} onBlur={commit}
+          onKeyDown={(e) => { if (e.key === "Escape") { cancelled.current = true; setEdit(null); } }} />
+      ) : (
+        <button className={"notes-text" + (text ? "" : " empty")} onClick={() => { cancelled.current = false; setEdit({ name, text }); }}
+          title="Click to edit this note">
+          {text || "No note for this section"}
+        </button>
+      )}
+      {err && <div className="rec-status rec-err" role="alert">{err}</div>}
+      {pasting && <PasteNotes notes={notes} names={[...new Set(sections.map((s) => s.name))]}
+        onSave={(next) => save(next).then((ok) => ok && setPasting(false))} />}
+    </section>
+  );
+}
+
+/* A pasted block split at [HEADING] lines. Every chunk is listed, matched or
+   not, with every section as a tick box; the owner fixes the ticks, then saves.
+   Replacing a note that is already there needs a yes first. */
+function PasteNotes({ notes, names, onSave }) {
+  const [raw, setRaw] = useState("");
+  const [picks, setPicks] = useState({});      // chunk index -> ticked section names, once touched
+  const [confirm, setConfirm] = useState(null);  // names whose note would be replaced
+  const chunks = parseNotes(raw);
+  const ticked = (k) => picks[k] || matchSections(chunks[k].heading, names);
+  const flip = (k, n) => {
+    const cur = ticked(k);
+    setPicks({ ...picks, [k]: cur.includes(n) ? cur.filter((x) => x !== n) : [...cur, n] });
+    setConfirm(null);
+  };
+
+  const next = { ...notes }, owner = {}, twice = [];
+  chunks.forEach((c, k) => ticked(k).forEach((n) => {
+    if (owner[n] !== undefined) twice.push(n);
+    owner[n] = k; next[n] = c.body;
+  }));
+  const replaced = Object.keys(owner).filter((n) => notes[n] && notes[n] !== next[n]);
+  const why = !chunks.length ? "Paste the notes in the box first"
+    : !Object.keys(owner).length ? "Tick a section for at least one piece"
+    : twice.length ? `${[...new Set(twice)].join(", ")} is ticked for two pieces of text: untick one`
+    : "";
+
+  return (
+    <div className="notes-paste">
+      <textarea className="notes-raw" value={raw} placeholder={"[CHORUS]\nheavier on the ride\n\n[BRIDGE]\n…"}
+        aria-label="Pasted notes" onChange={(e) => { setRaw(e.target.value); setPicks({}); setConfirm(null); }} />
+      {chunks.map((c, k) => (
+        <div className="notes-chunk" key={k}>
+          <div className="cal-lbl">{c.heading ? `[${c.heading}]` : "No heading"}{!ticked(k).length && " · not matched, tick a section"}</div>
+          <div className="notes-body">{c.body || "(empty)"}</div>
+          <div className="notes-picks">
+            {names.map((n) => (
+              <label key={n} className="rec-q">
+                <input type="checkbox" checked={ticked(k).includes(n)} onChange={() => flip(k, n)} /> {n}
+              </label>
+            ))}
+          </div>
+        </div>
+      ))}
+      {confirm ? (
+        <div className="rec-confirm">
+          <span>Replace the notes already saved for {confirm.join(", ")}?</span>
+          <button className="mini" onClick={() => onSave(next)}>Yes</button>
+          <button className="mini" onClick={() => setConfirm(null)}>No</button>
+        </div>
+      ) : (
+        <div className="rec-actions">
+          <button className="mini" disabled={!!why} onClick={() => (replaced.length ? setConfirm(replaced) : onSave(next))}>Save</button>
+          {why && <span className="rec-why">{why}</span>}
+        </div>
+      )}
+    </div>
+  );
+}

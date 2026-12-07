@@ -12,6 +12,9 @@ import Transport from "./components/Transport.jsx";
 import Grid from "./components/Grid.jsx";
 import MidiPanel from "./components/MidiPanel.jsx";
 import SongTimeline from "./components/SongTimeline.jsx";
+import SongAudio from "./components/SongAudio.jsx";
+import NotesStrip from "./components/NotesStrip.jsx";
+import RecordPanel from "./components/RecordPanel.jsx";
 import SongBuilder from "./components/SongBuilder.jsx";
 import SessionSummary from "./components/SessionSummary.jsx";
 import CommandPalette from "./components/CommandPalette.jsx";
@@ -126,8 +129,9 @@ export default function App() {
         <main className="center">
           <div className="center-scroll">
             <PatternHeader />
-            {isSong && (S.editSong ? <SongBuilder /> : <SongTimeline />)}
+            {isSong && (S.editSong ? <SongBuilder /> : <><SongAudio /><NotesStrip /><SongTimeline /></>)}
             <Grid />
+            {isSong && !S.editSong && <RecordPanel />}
           </div>
         </main>
 
