@@ -21,6 +21,8 @@
 .notes{margin:4px 0 12px;padding:10px 14px 12px;border:1px solid var(--line);border-left:3px solid var(--cyan);
   border-radius:var(--r-sm);background:var(--panel)}
 .notes-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}
+.notes-none{padding:6px 14px}
+.notes-none .notes-head{margin-bottom:0}
 /* Fixed at three lines, scrolling inside, so the grid below never jumps when the section changes. */
 .notes-box{font-size:1.6rem;line-height:1.3;height:calc(3 * 1.3em + 10px);overflow-y:auto}
 .notes-text{display:block;width:100%;min-height:100%;text-align:left;font:inherit;font-weight:600;
@@ -54,6 +56,9 @@
 .recp-warn{color:var(--warn)}
 .recp-take{width:100%;text-align:left;color:var(--txt);font-family:inherit;cursor:pointer}
 .recp-take.on{border-color:var(--ember);box-shadow:inset 0 0 0 1px var(--ember)}
+.recp-take.short{opacity:.6}
+.recp-kept{flex-wrap:wrap;gap:4px 14px;border-color:var(--good);margin:6px 0}
+.recp-kept .rec-actions{margin:0}
 .recp-summary{font-family:var(--fd);font-size:1.1rem;font-weight:700;margin:12px 0 6px}
 
 /* ---- timing view: a row per bar, ticks per step, a mark per hit ---- */

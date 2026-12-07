@@ -36,11 +36,13 @@ function look(h, left) {
    downbeat overhangs its own bar's left edge instead of ending the bar before.
    Fix dots are
    buttons that toggle "leave as played" (plain marks when onToggle is null, as
-   with Fix off nothing moves); the bar number plays from that bar. */
+   with Fix off nothing moves); the bar number plays from that bar. A take
+   stopped part way shows the bars it reached. */
 export default function TimingView({ take, sec, song, analysis, onToggle, onListenFrom }) {
   const bpb = beatsPerBar(song), spb = 60 / take.bpm;
+  const lastBar = Math.min(sec.lastBar, Math.floor((take.endBeat - 1e-6) / bpb) + 1);
   const bars = [];
-  for (let b = sec.firstBar; b <= sec.lastBar; b++) bars.push({ bar: b, sub: stepsOfBar(song, b).sub, hits: [] });
+  for (let b = sec.firstBar; b <= lastBar; b++) bars.push({ bar: b, sub: stepsOfBar(song, b).sub, hits: [] });
   let before = 0, after = 0;
   for (const h of analysis.hits) {
     const real = (h.onsetSec + analysis.offsetSec) / spb, aimed = h.missMs === null || h.missMs === undefined ? 0 : h.missMs / 1000 / spb;

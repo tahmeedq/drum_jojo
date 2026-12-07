@@ -7,19 +7,21 @@ export function summaryLine(s) {
     (s.left ? `, ${s.left} left as played` : "");
 }
 
-/* This section's takes, newest first. `analyse(take)` is null while its audio saves. */
-export default function TakeList({ takes, selected, onSelect, analyse }) {
-  if (!takes.length) return <div className="rec-status">No takes of this section yet. Press Record and play it through.</div>;
+/* This section's takes, newest first. `line(take)` is the text under each
+   take; `short(take)` is why a take stopped part way can't be kept (it shows
+   greyed, still selectable to listen to). */
+export default function TakeList({ takes, selected, onSelect, line, short, empty }) {
+  if (!takes.length) return <div className="rec-status">{empty}</div>;
   return (
     <div className="rec-takes">
       {takes.slice().reverse().map((t) => {
-        const a = analyse(t), g = Recorder.grade(t);
+        const g = Recorder.grade(t), why = short(t);
         return (
-          <button key={t.n} className={"rec-take recp-take" + (t === selected ? " on" : "")}
+          <button key={t.n} className={"rec-take recp-take" + (t === selected ? " on" : "") + (why ? " short" : "")}
             aria-pressed={t === selected} onClick={() => onSelect(t)}>
             <span className="rec-take-lbl">
               <span>Take {t.n}</span>
-              <small>{a ? summaryLine(a.summary) : "Still saving the audio…"}</small>
+              <small>{why || line(t)}</small>
             </span>
             {g && <small className="rec-grade" title={`Average distance from the beat grid over ${g.n} hits`}>
               <b className={"g-" + g.letter}>{g.letter}</b> ±{Math.round(g.mad)}ms

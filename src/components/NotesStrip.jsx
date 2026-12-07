@@ -56,6 +56,24 @@ export default function NotesStrip() {
     if (edit.text !== (notes[edit.name] || "")) save(next);
   };
 
+  // A song with no notes at all keeps to one line; once any section has one,
+  // the box holds its three lines for every section so nothing shifts mid-song.
+  if (!Object.keys(notes).length && edit === null) {
+    return (
+      <section className="notes notes-none" aria-label="Section notes">
+        <div className="notes-head">
+          <span className="cal-lbl">Notes: none yet.</span>
+          <button className="mini" onClick={() => setPasting((p) => !p)} aria-expanded={pasting}>
+            {pasting ? "Close paste box" : "Paste notes"}
+          </button>
+        </div>
+        {err && <div className="rec-status rec-err" role="alert">{err}</div>}
+        {pasting && <PasteNotes notes={notes} names={[...new Set(sections.map((s) => s.name))]}
+          onSave={(next) => save(next).then((ok) => ok && setPasting(false))} />}
+      </section>
+    );
+  }
+
   return (
     <section className="notes" aria-label="Section notes">
       <div className="notes-head">

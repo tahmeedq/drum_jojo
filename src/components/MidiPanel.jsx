@@ -4,6 +4,7 @@ import { MIDI } from "../engine/midi/midi.js";
 import { Recorder, takes } from "../engine/midi/recorder.js";
 import { Audio } from "../engine/audio/engine.js";
 import { AudioIn } from "../engine/audio/input.js";
+import { Session } from "../engine/rec/session.js";
 import { store, saveStore } from "../engine/core/store.js";
 import { useForceRender } from "../hooks/useBus.js";
 import "../styles/a11y.css";
@@ -45,6 +46,7 @@ export default function MidiPanel() {
   const [ain, setAin] = useState({ on: AudioIn.on, label: AudioIn.label });   // kit audio input
   const [devs, setDevs] = useState([]);
   const [ainErr, setAinErr] = useState("");
+  const [discard, setDiscard] = useState(0);   // section takes not kept that "clear" would drop: asking
   const levelRef = useRef(null);
 
   useEffect(() => {
@@ -200,7 +202,14 @@ export default function MidiPanel() {
             <div className="rec-take rec-tools">
               <label className="rec-q"><input type="checkbox" checked={quant} onChange={(e) => setQuant(e.target.checked)} /> quantize to 16ths</label>
               {takes.length > 1 && <button className="mini" onClick={() => Recorder.download(takes.slice(), { quantize: quant ? 4 : 0 })}>all takes .mid</button>}
-              <button className="mini" onClick={() => Recorder.clear()} title="Discard all takes">clear</button>
+              {discard
+                ? <span className="rec-confirm">
+                    <span>Discard {discard} take{discard === 1 ? " that is" : "s that are"} not kept?</span>
+                    <button className="mini" onClick={() => { setDiscard(0); Recorder.clear(); }}>Yes</button>
+                    <button className="mini" onClick={() => setDiscard(0)}>No</button>
+                  </span>
+                : <button className="mini" title="Discard all takes"
+                    onClick={() => { const n = Session.unkeptCount(); if (n) setDiscard(n); else Recorder.clear(); }}>clear</button>}
             </div>
           </div>
         )}
