@@ -50,6 +50,11 @@ export default function App() {
   useEffect(() => {
     const onKey = (e) => {
       const tag = e.target.tagName;
+      // A slider or tick box keeps focus after use; Space there still plays / stops
+      // (arrows stay with the slider, and the tick box does not flip).
+      if (e.code === "Space" && tag === "INPUT" && (e.target.type === "range" || e.target.type === "checkbox")) {
+        e.preventDefault(); toggle(); return;
+      }
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
       if (e.code === "Space") { e.preventDefault(); toggle(); }
       else if (e.key === "t" || e.key === "T") tap();

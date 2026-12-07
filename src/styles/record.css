@@ -68,8 +68,9 @@
 .tv-bar{font-family:var(--fd);font-size:12px;font-weight:700;color:var(--muted);background:var(--panel2);
   border:1px solid var(--line);border-radius:6px;cursor:pointer}
 .tv-bar:hover{color:var(--txt);border-color:var(--line2)}
-/* No overflow clip: a hit played ahead of its bar overhangs the row's left edge. */
-.tv-track{position:relative;height:calc(var(--lanes) * 22px + 8px);min-height:34px;border-radius:6px;
+/* No overflow clip: a hit played ahead of (or behind) its bar overhangs the row's
+   edge into a gutter on each side, clear of the voice names and the worst figure. */
+.tv-track{margin:0 28px;position:relative;height:calc(var(--lanes) * 22px + 8px);min-height:34px;border-radius:6px;
   background:var(--bg2);border:1px solid var(--line)}
 .tv-tick{position:absolute;top:0;bottom:0;width:1px;background:var(--line)}
 .tv-tick.beat{background:var(--line2)}

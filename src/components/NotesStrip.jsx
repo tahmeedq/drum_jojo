@@ -83,6 +83,13 @@ export default function NotesStrip() {
   );
 }
 
+// A chunk's id is its heading and which repeat of it, so ticks set by hand
+// survive typing in the box for as long as that chunk is still there.
+function idsOf(chunks) {
+  const seen = {};
+  return chunks.map((c) => `${c.heading}#${(seen[c.heading] = (seen[c.heading] || 0) + 1)}`);
+}
+
 /* A pasted block split at [HEADING] lines. Every chunk is listed, matched or
    not, with every section as a tick box; the owner fixes the ticks, then saves.
    Replacing a note that is already there needs a yes first. */
@@ -90,11 +97,7 @@ function PasteNotes({ notes, names, onSave }) {
   const [raw, setRaw] = useState("");
   const [picks, setPicks] = useState({});      // chunk id -> ticked section names, once touched by hand
   const [confirm, setConfirm] = useState(null);  // names whose note would be replaced
-  const chunks = parseNotes(raw);
-  // A chunk's id is its heading and which repeat of it, so ticks set by hand
-  // survive typing in the box for as long as that chunk is still there.
-  const seen = {};
-  const ids = chunks.map((c) => `${c.heading}#${(seen[c.heading] = (seen[c.heading] || 0) + 1)}`);
+  const chunks = parseNotes(raw), ids = idsOf(chunks);
   const ticked = (k) => picks[ids[k]] || matchSections(chunks[k].heading, names);
   const flip = (k, n) => {
     const cur = ticked(k);
@@ -117,7 +120,12 @@ function PasteNotes({ notes, names, onSave }) {
   return (
     <div className="notes-paste">
       <textarea className="notes-raw" value={raw} placeholder={"[CHORUS]\nheavier on the ride\n\n[BRIDGE]\n…"}
-        aria-label="Pasted notes" onChange={(e) => { setRaw(e.target.value); setConfirm(null); }} />
+        aria-label="Pasted notes" onChange={(e) => {
+          // Ticks of a chunk that is gone go with it: typed back later, it starts fresh.
+          const live = new Set(idsOf(parseNotes(e.target.value)));
+          setRaw(e.target.value); setConfirm(null);
+          setPicks(Object.fromEntries(Object.entries(picks).filter(([id]) => live.has(id))));
+        }} />
       {chunks.map((c, k) => (
         <div className="notes-chunk" key={k}>
           <div className="cal-lbl">{c.heading ? `[${c.heading}]` : "No heading"}{!ticked(k).length && " · not matched, tick a section"}</div>

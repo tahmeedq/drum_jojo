@@ -124,31 +124,23 @@ export default function RecordPanel() {
       <TakeList takes={takes} selected={take} onSelect={(t) => { setChosen(t); setConfirm(false); }}
         analyse={(t) => Session.analysis(t, sec, opts.current.get(t) || DEFAULT)} />
 
-      {take && <>
-        {analysis
-          ? <>
-              <div className="recp-summary">{summaryLine(analysis.summary)}</div>
-              {!o.fixed && <div className="rec-status">Fix timing is off: this take goes out as played, apart from its first downbeat landing on the bar line.</div>}
-              <TimingView take={take} sec={sec} song={song} analysis={analysis} onToggle={o.fixed ? toggle : null} onListenFrom={(b) => listen(o.fixed, b)} />
-            </>
-          : <div className="rec-status">Still saving the audio…</div>}
-
-        <div className="rec-actions">
-          <Act why={listenWhy} onClick={() => listen(false)}>{playingLabel(false) || "Listen raw"}</Act>
-          <Act why={listenWhy} onClick={() => listen(true)}>{playingLabel(true) || "Listen fixed"}</Act>
-          <button className={"mini" + (o.fixed ? " on" : "")} aria-pressed={o.fixed} onClick={() => setOpt({ fixed: !o.fixed })}>
-            Fix timing: {o.fixed ? "on" : "off"}
-          </button>
-          {confirm
-            ? <span className="rec-confirm">
-                <span>Replace the kept take?</span>
-                <Act why={busy ? "Saving…" : ""} onClick={keep}>Yes</Act>
-                <button className="mini" onClick={() => setConfirm(false)}>No</button>
-              </span>
-            : <Act why={can.ok ? (busy ? "Saving…" : "") : can.reason} onClick={() => (keptHere ? setConfirm(true) : keep())}>Keep</Act>}
-          <Act why={Session.recording ? "Already recording" : ""} onClick={record}>Retake</Act>
-        </div>
-      </>}
+      {/* Actions sit right under the summary: he should not scroll past every bar to keep a take. */}
+      {take && <div className="recp-summary">{analysis ? summaryLine(analysis.summary) : "Still saving the audio…"}</div>}
+      {take && <div className="rec-actions">
+        <Act why={listenWhy} onClick={() => listen(false)}>{playingLabel(false) || "Listen raw"}</Act>
+        <Act why={listenWhy} onClick={() => listen(true)}>{playingLabel(true) || "Listen fixed"}</Act>
+        <button className={"mini" + (o.fixed ? " on" : "")} aria-pressed={o.fixed} onClick={() => setOpt({ fixed: !o.fixed })}>
+          Fix timing: {o.fixed ? "on" : "off"}
+        </button>
+        {confirm
+          ? <span className="rec-confirm">
+              <span>Replace the kept take?</span>
+              <Act why={busy ? "Saving…" : ""} onClick={keep}>Yes</Act>
+              <button className="mini" onClick={() => setConfirm(false)}>No</button>
+            </span>
+          : <Act why={can.ok ? (busy ? "Saving…" : "") : can.reason} onClick={() => (keptHere ? setConfirm(true) : keep())}>Keep</Act>}
+        <Act why={Session.recording ? "Already recording" : ""} onClick={record}>Retake</Act>
+      </div>}
 
       <div className="rec-actions">
         <Act why={keptHere ? "" : "Keep a take of this section first"} onClick={() => run(() => Session.send(sec))}>Send to GarageBand</Act>
@@ -156,6 +148,11 @@ export default function RecordPanel() {
       </div>
 
       {(err || kept.err) && <div className="rec-status rec-err" role="alert">{err || kept.err}</div>}
+
+      {take && analysis && <>
+        {!o.fixed && <div className="rec-status">Fix timing is off: this take goes out as played, apart from its first downbeat landing on the bar line.</div>}
+        <TimingView take={take} sec={sec} song={song} analysis={analysis} onToggle={o.fixed ? toggle : null} onListenFrom={(b) => listen(o.fixed, b)} />
+      </>}
     </section>
   );
 }

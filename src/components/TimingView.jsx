@@ -39,10 +39,6 @@ function look(h, left) {
    with Fix off nothing moves); the bar number plays from that bar. */
 export default function TimingView({ take, sec, song, analysis, onToggle, onListenFrom }) {
   const bpb = beatsPerBar(song), spb = 60 / take.bpm;
-  const voices = ROWS.map((r) => r.id).filter((v) => analysis.hits.some((h) => h.voice === v));
-  const lane = (v) => Math.max(0, voices.indexOf(v));
-  const lanes = Math.max(1, voices.length);
-
   const bars = [];
   for (let b = sec.firstBar; b <= sec.lastBar; b++) bars.push({ bar: b, sub: stepsOfBar(song, b).sub, hits: [] });
   let before = 0, after = 0;
@@ -54,6 +50,11 @@ export default function TimingView({ take, sec, song, analysis, onToggle, onList
     else if (bar < sec.firstBar) before++;
     else after++;
   }
+  // Lanes for the voices drawn in these bars only, the same in every row.
+  const drawn = bars.flatMap((b) => b.hits);
+  const voices = ROWS.map((r) => r.id).filter((v) => drawn.some((h) => h.voice === v));
+  const lane = (v) => Math.max(0, voices.indexOf(v));
+  const lanes = Math.max(1, voices.length);
   // A pickup just before the first bar line must not vanish without a word.
   const count = (n, where) => `${n} hit${n === 1 ? "" : "s"} ${where} ${n === 1 ? "is" : "are"} not shown`;
   const hidden = [before && count(before, "in the lead-in"), after && count(after, "after the section")].filter(Boolean);

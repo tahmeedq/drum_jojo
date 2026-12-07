@@ -79,7 +79,7 @@ export default function SongTimeline() {
           const isRec = !isKept && recorded.some((s) => i >= s.start && i <= s.end);
           return (
             <button key={i} className={cls + (isKept ? " kept" : isRec ? " recorded" : "")} onClick={(e) => pick(i, e)}
-              aria-label={isKept ? `${p.label}, kept` : isRec ? `${p.label}, recorded, not kept` : undefined}
+              aria-label={isKept || isRec ? `${p.label}, ${p.bars} bar${p.bars > 1 ? "s" : ""}, ${isKept ? "kept" : "recorded, not kept"}` : undefined}
               title={`${p.label} — click to preview, shift-click to set loop range`}>
               <b>{p.label}</b>
               <small>{p.bars} bar{p.bars > 1 ? "s" : ""}</small>
