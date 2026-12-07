@@ -47,7 +47,10 @@ function onsetOf({ mono, env, frame, rate }, t, from, to) {
   return (best * frame) / rate;
 }
 
-export function analyze(take, song, { tolMs = 25 } = {}) {
+// pinSec: the section's first bar line, in seconds from audio sample 0. An
+// anchor on it that starts before line + 2 ms is moved there whatever the
+// tolerance (pin: true), so the exported section never opens mid-attack.
+export function analyze(take, song, { tolMs = 25, pinSec = null } = {}) {
   const bpm = take.bpm || song.bpm, spb = 60 / bpm, bpb = beatsPerBar(song);
   const bars = new Map();
   const bar = (b) => {
@@ -133,8 +136,9 @@ export function analyze(take, song, { tolMs = 25 } = {}) {
     const first = p.members[0].onsetSec, last = p.members.at(-1).onsetSec;
     const prev = plan[g - 1]?.members, prevLast = prev ? prev.at(-1).onsetSec : null;
     const nextFirst = g < plan.length - 1 ? plan[g + 1].members[0].onsetSec : null;
+    const pin = pinSec !== null && Math.abs(p.gridSec - pinSec) < 1e-6 && p.lead.onsetSec + offsetSec < pinSec + BAR_LINE;
     let status = "fix", why;
-    if (Math.abs(miss) * 1000 <= tolMs) status = "ok";
+    if (!pin && Math.abs(miss) * 1000 <= tolMs) status = "ok";
     else if (Math.abs(miss) > MAX_MOVE) [status, why] = ["retake", "too far"];
     else if ((prevLast !== null && first + move - prevLast <= NEIGHBOUR) ||
       (nextFirst !== null && nextFirst - (last + move) <= NEIGHBOUR)) [status, why] = ["retake", "crowded"];
@@ -143,6 +147,7 @@ export function analyze(take, song, { tolMs = 25 } = {}) {
     }
     p.members.forEach((r) => Object.assign(r, {
       targetSec: r.onsetSec + offsetSec + move, missMs: miss * 1000, status, ...(why && { why }),
+      ...(pin && status === "fix" && { pin: true }),
     }));
   });
 

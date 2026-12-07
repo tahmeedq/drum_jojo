@@ -112,6 +112,24 @@ describe("analyze", () => {
     expect(res.hits[0].targetSec).toBeCloseTo(3 * SPB, 9);
   });
 
+  // The section's first bar line is beat 4: an on-time downbeat a hair early
+  // would start the exported file inside its attack.
+  const pinned = (missMs) =>
+    analyze(take([{ beat: 1 }, { beat: 2 }, { beat: 3 }, { beat: 4, missMs }, { beat: 5 }, { beat: 6 }]), song, { pinSec: 4 * SPB });
+  it("pins a downbeat 8 ms early to 2 ms after the section's bar line", () => {
+    const res = pinned(-8);
+    expect(res.hits[3]).toMatchObject({ status: "fix", pin: true });
+    expect(res.hits[3].targetSec).toBeCloseTo(4 * SPB + 0.002, 9);
+    expect(res.hits.filter((h) => h.i !== 3).every((h) => h.status === "ok" && !h.pin)).toBe(true);
+    expect(res.summary).toMatchObject({ ok: 5, fix: 1 });
+  });
+
+  it("leaves a downbeat 5 ms late alone", () => {
+    const res = pinned(5);
+    expect(res.hits[3].status).toBe("ok");
+    expect(res.hits[3].pin).toBeUndefined();
+  });
+
   it("copes with no hits and with silent audio", () => {
     const empty = analyze(take([]), song);
     expect(empty.hits).toEqual([]);
