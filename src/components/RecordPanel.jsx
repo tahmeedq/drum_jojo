@@ -102,7 +102,7 @@ export default function RecordPanel() {
           {Session.recording
             ? <select value="rec" disabled><option value="rec">{sec.name} · bars {sec.firstBar}-{sec.lastBar}</option></select>
             : <select value={choice ?? here}
-                onChange={(e) => { setPick(e.target.value === "loop" ? "loop" : +e.target.value); setChosen(null); setConfirm(false); }}>
+                onChange={(e) => { setPick(e.target.value === "loop" ? "loop" : +e.target.value); setChosen(null); setConfirm(false); e.target.blur(); }}>
                 {sections.map((s, i) => <option key={i} value={i}>{s.name} · bars {s.firstBar}-{s.lastBar}</option>)}
                 {loop && <option value="loop">The looped range · bars {loopSec.firstBar}-{loopSec.lastBar}</option>}
               </select>}
@@ -118,8 +118,7 @@ export default function RecordPanel() {
         Recording {sec.name}{Recorder.state().live ? `: take ${Recorder.state().takes + 1}` : ""}
       </div>}
       {!ain && <div className="rec-status recp-warn">
-        No kit sound coming in. Turn it on under Kit audio in the coach panel on the right (Record takes).
-        Takes without it show timing but can't be kept.
+        No kit sound coming in. Turn it on under Kit audio in the coach panel before you record.
       </div>}
 
       <TakeList takes={takes} selected={take} onSelect={(t) => { setChosen(t); setConfirm(false); }}
@@ -143,7 +142,7 @@ export default function RecordPanel() {
           {confirm
             ? <span className="rec-confirm">
                 <span>Replace the kept take?</span>
-                <button className="mini" disabled={busy} onClick={keep}>Yes</button>
+                <Act why={busy ? "Saving…" : ""} onClick={keep}>Yes</Act>
                 <button className="mini" onClick={() => setConfirm(false)}>No</button>
               </span>
             : <Act why={can.ok ? (busy ? "Saving…" : "") : can.reason} onClick={() => (keptHere ? setConfirm(true) : keep())}>Keep</Act>}

@@ -31,7 +31,10 @@ function look(h, left) {
 }
 
 /* The selected take, bar by bar, against the written grid. Only the section's
-   own bars are drawn: the lead-in and the ring-out are left out. Fix dots are
+   own bars are drawn: the lead-in and the ring-out are left out. A hit sits in
+   the row of the beat it was aimed at, drawn at its real time, so an early
+   downbeat overhangs its own bar's left edge instead of ending the bar before.
+   Fix dots are
    buttons that toggle "leave as played" (plain marks when onToggle is null, as
    with Fix off nothing moves); the bar number plays from that bar. */
 export default function TimingView({ take, sec, song, analysis, onToggle, onListenFrom }) {
@@ -44,8 +47,9 @@ export default function TimingView({ take, sec, song, analysis, onToggle, onList
   for (let b = sec.firstBar; b <= sec.lastBar; b++) bars.push({ bar: b, sub: stepsOfBar(song, b).sub, hits: [] });
   let before = 0, after = 0;
   for (const h of analysis.hits) {
-    const beat = take.startBeat + (h.onsetSec + analysis.offsetSec) / spb;
-    const bar = Math.floor(beat / bpb + 1e-9) + 1, row = bars[bar - sec.firstBar];
+    const real = (h.onsetSec + analysis.offsetSec) / spb, aimed = h.missMs === null || h.missMs === undefined ? 0 : h.missMs / 1000 / spb;
+    const beat = take.startBeat + real, bar = Math.floor((beat - aimed) / bpb + 1e-6) + 1;
+    const row = bars[bar - sec.firstBar];
     if (row) row.hits.push({ ...h, pos: (beat - (bar - 1) * bpb) / bpb });
     else if (bar < sec.firstBar) before++;
     else after++;
@@ -65,7 +69,7 @@ export default function TimingView({ take, sec, song, analysis, onToggle, onList
         <span className="asplayed">{GLYPH.asplayed} off the grid</span>
       </div>
       {hidden.length > 0 && <div className="tv-hidden">{hidden.join("; ")}</div>}
-      {voices.length > 0 && <div className="tv-voices">Rows top to bottom: {voices.map(voiceName).join(", ")}.{onToggle && " Click a late or early mark to leave it as played."}</div>}
+      {onToggle && voices.length > 0 && <div className="tv-voices">Click a late or early mark to leave it as played.</div>}
       {bars.map(({ bar, sub, hits }) => {
         const timed = hits.filter((h) => h.missMs !== null && h.missMs !== undefined);
         const worst = timed.length ? timed.reduce((a, h) => (Math.abs(h.missMs) > Math.abs(a.missMs) ? h : a)) : null;
@@ -73,6 +77,9 @@ export default function TimingView({ take, sec, song, analysis, onToggle, onList
           <div className="tv-row" key={bar}>
             <button className="tv-bar" onClick={() => onListenFrom(bar)} aria-label={`Listen from bar ${bar}`}
               title={`Listen from bar ${bar}`}>{bar}</button>
+            <div className="tv-lanes" aria-hidden="true">
+              {voices.map((v) => <span key={v}>{ROWS.find((r) => r.id === v)?.label || v}</span>)}
+            </div>
             <div className="tv-track">
               {Array.from({ length: sub * bpb }, (_, k) => (
                 <i key={k} className={"tv-tick" + (k % sub === 0 ? " beat" : "")} style={{ left: (k / (sub * bpb)) * 100 + "%" }} />
@@ -84,7 +91,9 @@ export default function TimingView({ take, sec, song, analysis, onToggle, onList
                 return h.status === "fix" && !h.pin && onToggle
                   ? <button key={h.i} className={"tv-dot " + l.cls} style={style} title={name} aria-label={name}
                       onClick={() => onToggle(h.i)}>{l.glyph}</button>
-                  : <span key={h.i} className={"tv-dot " + l.cls} style={style} title={name} role="img" aria-label={name}>{l.glyph}</span>;
+                  : <span key={h.i} className={"tv-dot " + l.cls} style={style} title={name} role="img" aria-label={name}>
+                      {l.glyph}{h.pin && <small className="tv-lock" aria-hidden="true">🔒</small>}
+                    </span>;
               })}
             </div>
             <span className="tv-worst" title="Furthest off in this bar, ms">{worst ? signed(worst.missMs) : ""}</span>

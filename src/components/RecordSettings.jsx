@@ -18,7 +18,7 @@ export default function RecordSettings({ recording, onChange }) {
         <span className="rec-act">
           <label>
             Lead-in
-            <select value={store.recLeadBars} disabled={recording} onChange={(e) => set("recLeadBars", +e.target.value)}>
+            <select value={store.recLeadBars} disabled={recording} onChange={(e) => { set("recLeadBars", +e.target.value); e.target.blur(); }}>
               <option value={1}>1 bar</option>
               <option value={2}>2 bars</option>
             </select>
@@ -26,7 +26,7 @@ export default function RecordSettings({ recording, onChange }) {
           {recording && <span className="rec-why">Stop recording to change it</span>}
         </span>
         <label>
-          <input type="checkbox" checked={store.recMuteWritten} onChange={(e) => set("recMuteWritten", e.target.checked)} />
+          <input type="checkbox" checked={store.recMuteWritten} onChange={(e) => { set("recMuteWritten", e.target.checked); e.target.blur(); }} />
           Mute written part while recording
         </label>
       </div>

@@ -20,6 +20,8 @@ export default function NotesStrip() {
   const [edit, setEdit] = useState(null);       // { name, text } being typed; holds its section while the song moves on
   const [pasting, setPasting] = useState(false);
   const cancelled = useRef(false);   // Escape: a blur from the textarea going away must not save
+  const current = useRef(songName);  // a write that lands after the song changed must not show here
+  current.current = songName;
   useBus("partChanged", (d) => setIdx(d.idx));
   useBus("transport", (d) => { if (!d.playing) setIdx(songLoopRange() ? songLoopRange().start : 0); });
 
@@ -41,7 +43,10 @@ export default function NotesStrip() {
   // Resolves true once written; the panel shows the plain-words reason otherwise.
   const save = (next) => {
     setErr("");
-    return putNotes(songName, next).then(() => { setNotes(next); return true; }, (e) => { setErr(e.message); return false; });
+    const mine = songName, here = () => current.current === mine;
+    return putNotes(mine, next).then(
+      () => { if (here()) setNotes(next); return here(); },
+      (e) => { if (here()) setErr(e.message); return false; });
   };
   const commit = () => {
     if (edit === null || cancelled.current) return;
@@ -59,16 +64,18 @@ export default function NotesStrip() {
           {pasting ? "Close paste box" : "Paste notes"}
         </button>
       </div>
-      {edit !== null ? (
-        <textarea className="notes-text notes-edit" autoFocus value={edit.text} aria-label={`Note for ${edit.name}`}
-          onChange={(e) => setEdit({ ...edit, text: e.target.value })} onBlur={commit}
-          onKeyDown={(e) => { if (e.key === "Escape") { cancelled.current = true; setEdit(null); } }} />
-      ) : (
-        <button className={"notes-text" + (text ? "" : " empty")} onClick={() => { cancelled.current = false; setEdit({ name, text }); }}
-          title="Click to edit this note">
-          {text || "No note for this section"}
-        </button>
-      )}
+      <div className="notes-box">
+        {edit !== null ? (
+          <textarea className="notes-text notes-edit" autoFocus value={edit.text} aria-label={`Note for ${edit.name}`}
+            onChange={(e) => setEdit({ ...edit, text: e.target.value })} onBlur={commit}
+            onKeyDown={(e) => { if (e.key === "Escape") { cancelled.current = true; setEdit(null); } }} />
+        ) : (
+          <button className={"notes-text" + (text ? "" : " empty")} onClick={() => { cancelled.current = false; setEdit({ name, text }); }}
+            title="Click to edit this note">
+            {text || "No note for this section"}
+          </button>
+        )}
+      </div>
       {err && <div className="rec-status rec-err" role="alert">{err}</div>}
       {pasting && <PasteNotes notes={notes} names={[...new Set(sections.map((s) => s.name))]}
         onSave={(next) => save(next).then((ok) => ok && setPasting(false))} />}
@@ -81,15 +88,20 @@ export default function NotesStrip() {
    Replacing a note that is already there needs a yes first. */
 function PasteNotes({ notes, names, onSave }) {
   const [raw, setRaw] = useState("");
-  const [picks, setPicks] = useState({});      // chunk index -> ticked section names, once touched
+  const [picks, setPicks] = useState({});      // chunk id -> ticked section names, once touched by hand
   const [confirm, setConfirm] = useState(null);  // names whose note would be replaced
   const chunks = parseNotes(raw);
-  const ticked = (k) => picks[k] || matchSections(chunks[k].heading, names);
+  // A chunk's id is its heading and which repeat of it, so ticks set by hand
+  // survive typing in the box for as long as that chunk is still there.
+  const seen = {};
+  const ids = chunks.map((c) => `${c.heading}#${(seen[c.heading] = (seen[c.heading] || 0) + 1)}`);
+  const ticked = (k) => picks[ids[k]] || matchSections(chunks[k].heading, names);
   const flip = (k, n) => {
     const cur = ticked(k);
-    setPicks({ ...picks, [k]: cur.includes(n) ? cur.filter((x) => x !== n) : [...cur, n] });
+    setPicks({ ...picks, [ids[k]]: cur.includes(n) ? cur.filter((x) => x !== n) : [...cur, n] });
     setConfirm(null);
   };
+  const unsaved = chunks.filter((c, k) => !ticked(k).length).length;
 
   const next = { ...notes }, owner = {}, twice = [];
   chunks.forEach((c, k) => ticked(k).forEach((n) => {
@@ -105,7 +117,7 @@ function PasteNotes({ notes, names, onSave }) {
   return (
     <div className="notes-paste">
       <textarea className="notes-raw" value={raw} placeholder={"[CHORUS]\nheavier on the ride\n\n[BRIDGE]\n…"}
-        aria-label="Pasted notes" onChange={(e) => { setRaw(e.target.value); setPicks({}); setConfirm(null); }} />
+        aria-label="Pasted notes" onChange={(e) => { setRaw(e.target.value); setConfirm(null); }} />
       {chunks.map((c, k) => (
         <div className="notes-chunk" key={k}>
           <div className="cal-lbl">{c.heading ? `[${c.heading}]` : "No heading"}{!ticked(k).length && " · not matched, tick a section"}</div>
@@ -113,7 +125,7 @@ function PasteNotes({ notes, names, onSave }) {
           <div className="notes-picks">
             {names.map((n) => (
               <label key={n} className="rec-q">
-                <input type="checkbox" checked={ticked(k).includes(n)} onChange={() => flip(k, n)} /> {n}
+                <input type="checkbox" checked={ticked(k).includes(n)} onChange={(e) => { flip(k, n); e.target.blur(); }} /> {n}
               </label>
             ))}
           </div>
@@ -129,6 +141,7 @@ function PasteNotes({ notes, names, onSave }) {
         <div className="rec-actions">
           <button className="mini" disabled={!!why} onClick={() => (replaced.length ? setConfirm(replaced) : onSave(next))}>Save</button>
           {why && <span className="rec-why">{why}</span>}
+          {!why && unsaved > 0 && <span className="rec-why">{unsaved} piece{unsaved === 1 ? "" : "s"} won't be saved (no section ticked)</span>}
         </div>
       )}
     </div>

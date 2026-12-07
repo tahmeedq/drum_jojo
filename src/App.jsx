@@ -131,7 +131,8 @@ export default function App() {
             <PatternHeader />
             {isSong && (S.editSong ? <SongBuilder /> : <><SongAudio /><NotesStrip /><SongTimeline /></>)}
             <Grid />
-            {isSong && !S.editSong && <RecordPanel />}
+            {/* Keyed by song: a section picked in one song means nothing in the next. */}
+            {isSong && !S.editSong && <RecordPanel key={S.song ? S.song.name : ""} />}
           </div>
         </main>
 

@@ -21,12 +21,14 @@
 .notes{margin:4px 0 12px;padding:10px 14px 12px;border:1px solid var(--line);border-left:3px solid var(--cyan);
   border-radius:var(--r-sm);background:var(--panel)}
 .notes-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}
-.notes-text{display:block;width:100%;text-align:left;font:inherit;font-size:1.6rem;line-height:1.3;font-weight:600;
+/* Fixed at three lines, scrolling inside, so the grid below never jumps when the section changes. */
+.notes-box{font-size:1.6rem;line-height:1.3;height:calc(3 * 1.3em + 10px);overflow-y:auto}
+.notes-text{display:block;width:100%;min-height:100%;text-align:left;font:inherit;font-weight:600;
   color:var(--txt);background:transparent;border:1px solid transparent;border-radius:var(--r-xs);padding:4px 6px;
   white-space:pre-wrap;overflow-wrap:anywhere;cursor:text}
 .notes-text:hover{border-color:var(--line2)}
 .notes-text.empty{color:var(--muted2);font-weight:500}
-.notes-edit{min-height:5.2em;resize:vertical;border-color:var(--line2);background:var(--bg2)}
+.notes-edit{height:100%;resize:none;border-color:var(--line2);background:var(--bg2)}
 .notes-edit:focus{outline:none;border-color:var(--cyan)}
 .notes-paste{margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
 .notes-raw{width:100%;min-height:120px;resize:vertical;font:inherit;font-size:13px;color:var(--txt);
@@ -59,17 +61,22 @@
 .tv-legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:11.5px;color:var(--muted)}
 .tv-legend span{white-space:nowrap}
 .tv-voices{font-size:11px;color:var(--muted2);margin-bottom:2px}
-.tv-row{display:grid;grid-template-columns:38px minmax(0,1fr) 40px;align-items:stretch;gap:6px}
+.tv-row{display:grid;grid-template-columns:38px auto minmax(0,1fr) 52px;align-items:stretch;gap:6px 10px}
+.tv-lanes{display:flex;flex-direction:column;justify-content:space-around;padding:4px 0;font-size:11px;
+  color:var(--muted);text-align:right;white-space:nowrap}
+.tv-lanes span{line-height:1}
 .tv-bar{font-family:var(--fd);font-size:12px;font-weight:700;color:var(--muted);background:var(--panel2);
   border:1px solid var(--line);border-radius:6px;cursor:pointer}
 .tv-bar:hover{color:var(--txt);border-color:var(--line2)}
-.tv-track{position:relative;height:calc(var(--lanes) * 14px + 8px);min-height:26px;border-radius:6px;
+/* No overflow clip: a hit played ahead of its bar overhangs the row's left edge. */
+.tv-track{position:relative;height:calc(var(--lanes) * 22px + 8px);min-height:34px;border-radius:6px;
   background:var(--bg2);border:1px solid var(--line)}
 .tv-tick{position:absolute;top:0;bottom:0;width:1px;background:var(--line)}
 .tv-tick.beat{background:var(--line2)}
-.tv-worst{align-self:center;font-family:var(--fm);font-size:11px;color:var(--muted);text-align:right}
-.tv-dot{position:absolute;transform:translate(-50%,-50%);display:grid;place-items:center;width:16px;height:16px;
-  padding:0;border:none;background:none;font-size:12px;line-height:1;color:var(--muted)}
+.tv-worst{align-self:center;font-family:var(--fm);font-size:15px;font-weight:700;color:var(--txt);text-align:right}
+.tv-dot{position:absolute;transform:translate(-50%,-50%);display:grid;place-items:center;width:24px;height:24px;
+  padding:0;border:none;background:none;font-size:18px;line-height:1;color:var(--muted);z-index:1}
+.tv-lock{position:absolute;top:-9px;right:-9px;font-size:11px}
 button.tv-dot{cursor:pointer;border-radius:4px}
 button.tv-dot:hover{background:var(--panel3)}
 button.tv-dot:focus-visible{outline:2px solid var(--txt);outline-offset:1px}
