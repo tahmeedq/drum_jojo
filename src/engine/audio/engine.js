@@ -3,9 +3,15 @@
    compressor. Also exposes a performance.now()→AudioContext
    time converter used by the MIDI timing engine.
    ============================================================ */
+import { store } from "../core/store.js";
+
+// The click bypasses master, so master volume is applied to it here.
+// It gets extra headroom (×1.6) because its synth peak is low.
+const clickLevel = (click, vol) => click / 100 * 1.6 * vol / 100;
+
 export const Audio = {
   ctx: null, master: null, bus: null, conv: null, revGain: null, comp: null,
-  kitGain: null, clickGain: null, monitorGain: null,
+  kitGain: null, clickGain: null, monitorGain: null, backingGain: null,
 
   init() {
     if (this.ctx) return;
@@ -31,16 +37,19 @@ export const Audio = {
     revGain.gain.value = 0.13;
     bus.connect(conv); conv.connect(revGain); revGain.connect(master);
 
-    // Three independently-controllable sub-buses so the player can balance
-    // groove playback, the metronome and their own (MIDI-in) hits.
+    // Independently-controllable sub-buses so the player can balance groove
+    // playback, the metronome, their own (MIDI-in) hits and the song audio.
     //  • kit + monitor go through `bus` → they share the room reverb + glue.
-    //  • the click is routed dry, straight to master, so it always cuts
-    //    through the mix instead of getting buried in playback + monitor.
+    //  • the click is routed dry, after the compressor, so a loud song or
+    //    busy kit can never duck it.
+    //  • the backing track is dry (no room reverb) into master.
     const kitGain = this.kitGain = ctx.createGain(); kitGain.gain.value = 0.85;
     const monitorGain = this.monitorGain = ctx.createGain(); monitorGain.gain.value = 0.8;
     kitGain.connect(bus); monitorGain.connect(bus);
-    const clickGain = this.clickGain = ctx.createGain(); clickGain.gain.value = 0.9 * 1.6;
-    clickGain.connect(master);
+    const clickGain = this.clickGain = ctx.createGain(); clickGain.gain.value = clickLevel(store.volClick, store.vol);
+    clickGain.connect(ctx.destination);
+    const backingGain = this.backingGain = ctx.createGain(); backingGain.gain.value = store.volBacking / 100;
+    backingGain.connect(master);
   },
 
   makeIR(dur, decay) {
@@ -55,13 +64,15 @@ export const Audio = {
 
   resume() { if (this.ctx) this.ctx.resume(); },
   now() { return this.ctx ? this.ctx.currentTime : 0; },
-  setVolume(v) { if (this.master) this.master.gain.value = v / 100 * 1.05; },
+  setVolume(v) {
+    if (this.master) this.master.gain.value = v / 100 * 1.05;
+    if (this.clickGain) this.clickGain.gain.value = clickLevel(store.volClick, v);
+  },
   setReverb(v) { if (this.revGain) this.revGain.gain.value = v; },
 
-  // Per-source volumes (0..100). The click gets extra headroom (×1.6) because
-  // its synth peak is low and it needs to punch through a busy mix.
+  // Per-source volumes (0..100; the click up to 200).
   setKitVolume(v)     { if (this.kitGain)     this.kitGain.gain.value     = v / 100; },
-  setClickVolume(v)   { if (this.clickGain)   this.clickGain.gain.value   = v / 100 * 1.6; },
+  setClickVolume(v)   { if (this.clickGain)   this.clickGain.gain.value   = clickLevel(v, store.vol); },
   setMonitorVolume(v) { if (this.monitorGain) this.monitorGain.gain.value = v / 100; },
 
   /* Convert a DOMHighResTimeStamp (performance.now ms) to AudioContext

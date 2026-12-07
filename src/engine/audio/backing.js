@@ -1,0 +1,123 @@
+/* ============================================================
+   Backing track — the real song, loaded from the owner's disk,
+   played in sync with song mode. Sample 0 of the file is bar 1
+   beat 1; a per-song offset covers files that are not.
+   Follows the scheduler's "gridStep" events (~120 ms ahead of
+   the audio) and restarts on play, loop wraps and jumps.
+   ============================================================ */
+import { Audio } from "./engine.js";
+import { S, on, emit } from "../state.js";
+import { putBacking, getBacking, deleteBacking } from "../rec/db.js";
+
+export const backingOffsetSec = (beat, bpm, offsetMs) => beat * 60 / bpm + offsetMs / 1000;
+// Beats are sums of 1/sub fractions, so allow for float drift (triplets).
+export const isJump = (prev, g) => Math.abs(g.beat - (prev.beat + prev.stepBeats)) > 1e-6;
+
+const OFF_TEMPO = "Song audio only plays at the song's own tempo";
+
+let song = null, fileName = null, offsetMs = 0;
+let data = null;           // { rate, chans } as stored, until the first play builds `buf`
+let buf = null, src = null, last = null, muteReason = null, loadSeq = 0;
+
+const loaded = () => !!(buf || data);
+const state = () => ({ loaded: loaded(), fileName, muteReason });
+
+function buffer() {
+  if (!buf && data) {
+    buf = Audio.ctx.createBuffer(data.chans.length, data.chans[0].length, data.rate);
+    data.chans.forEach((c, i) => buf.copyToChannel(c, i));
+    data = null;
+  }
+  return buf;
+}
+
+// The file only fits the song it belongs to, at that song's tempo.
+const reason = () => (loaded() && (S.mode !== "song" || !S.song || S.bpm !== S.song.bpm) ? OFF_TEMPO : null);
+function refresh() {
+  const r = reason();
+  if (r !== muteReason) { muteReason = r; emit("backing", state()); }
+  return r;
+}
+const playable = () => !refresh() && loaded() && S.song && S.song.name === song;
+
+function stopSrc(when) {
+  if (!src) return;
+  try { src.stop(when); } catch (e) {}
+  src = null;
+}
+
+function start(g) {
+  const b = buffer();
+  const off = backingOffsetSec(g.beat, S.song.bpm, offsetMs);
+  stopSrc(g.time);                       // the old pass keeps sounding up to the new one
+  if (off < 0 || off >= b.duration) return;
+  src = Audio.ctx.createBufferSource();
+  src.buffer = b;
+  src.connect(Audio.backingGain);
+  src.start(g.time, off);
+}
+
+on("gridStep", (g) => {
+  const prev = last; last = g;
+  if (!playable()) { stopSrc(); return; }
+  if (!src || !prev || isJump(prev, g)) start(g);
+});
+on("transport", () => { stopSrc(); last = null; refresh(); });
+on("bpm", () => { if (refresh()) stopSrc(); });
+
+// Drop what is playing so the next step starts the new file/offset in sync.
+function reset(next) {
+  stopSrc();
+  ({ song, fileName, offsetMs, data, buf } = next);
+  muteReason = reason();
+  emit("backing", state());
+}
+const EMPTY = { fileName: null, offsetMs: 0, data: null, buf: null };
+
+export const Backing = {
+  get loaded() { return loaded(); },
+  get fileName() { return fileName; },
+  get muteReason() { return muteReason; },
+  get offsetMs() { return offsetMs; },
+
+  async load(songName) {
+    if (songName === song) return;
+    const seq = ++loadSeq;
+    reset({ ...EMPTY, song: songName });
+    const rec = await getBacking(songName);
+    if (seq !== loadSeq || !rec) return;   // another song was opened meanwhile
+    reset({ song: songName, fileName: rec.fileName, offsetMs: rec.offsetMs || 0,
+            data: { rate: rec.rate, chans: rec.chans }, buf: null });
+  },
+
+  async setFile(songName, file) {
+    Audio.init();
+    let decoded;
+    try { decoded = await Audio.ctx.decodeAudioData(await file.arrayBuffer()); }
+    catch (e) { throw new Error("Couldn't read that audio file."); }
+    const chans = Array.from({ length: decoded.numberOfChannels }, (_, c) => decoded.getChannelData(c));
+    const off = songName === song ? offsetMs : 0;
+    await putBacking(songName, { fileName: file.name, rate: decoded.sampleRate, chans, offsetMs: off });
+    ++loadSeq;
+    reset({ song: songName, fileName: file.name, offsetMs: off, data: null, buf: decoded });
+  },
+
+  async remove(songName) {
+    await deleteBacking(songName);
+    if (songName === song) { ++loadSeq; reset({ ...EMPTY, song }); }
+  },
+
+  // Rewrites the whole stored record (the audio included): call on commit, not per keystroke.
+  async setOffset(ms) {
+    if (!loaded() || ms === offsetMs) return;
+    offsetMs = ms;
+    stopSrc();                           // the next step restarts at the new offset
+    const rec = buf
+      ? { rate: buf.sampleRate, chans: Array.from({ length: buf.numberOfChannels }, (_, c) => buf.getChannelData(c)) }
+      : data;
+    await putBacking(song, { fileName, ...rec, offsetMs });
+    emit("backing", state());
+  },
+
+  setVolume(v) { if (Audio.backingGain) Audio.backingGain.gain.value = v / 100; },
+};

@@ -7,7 +7,9 @@ const KEY = "drumdojo.v3";
 
 export const store = {
   done: {}, vol: 85, reverb: 0.13,
-  volKit: 85, volClick: 90, volMidi: 80,   // per-source mixer (0..100)
+  volKit: 85, volClick: 90, volMidi: 80,   // per-source mixer (0..100; click to 200)
+  volBacking: 80,                          // song audio (backing track) level
+  recLeadBars: 1, recTolMs: 25, recMuteWritten: true,   // section recorder
   midiMonitor: true,
   midiOffset: 0,                           // input+output latency comp, ms (subtracted from each hit)
   audioIn: null,                           // deviceId of the take recorder's audio input (e.g. the module's USB audio)
