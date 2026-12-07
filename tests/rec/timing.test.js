@@ -124,6 +124,28 @@ describe("analyze", () => {
     expect(res.summary).toMatchObject({ ok: 5, fix: 1 });
   });
 
+  it("places a pinned flam so its grace, not its main stroke, is 2 ms after the line", () => {
+    // Main stroke on the line, its grace 30 ms before: left alone the grace
+    // would sit in the lead-in and the file would open in its decay.
+    const t = take([{ beat: 1 }, { beat: 2 }, { beat: 3 }, { beat: 4, missMs: -30, seed: 9 }, { beat: 4 }, { beat: 5 }, { beat: 6 }]);
+    t.hits[3].vel = 50;
+    const res = analyze(t, song, { pinSec: 4 * SPB });
+    const [grace, main] = [res.hits[3], res.hits[4]];
+    expect(grace.group).toBe(main.group);
+    expect([grace, main].every((h) => h.status === "fix" && h.pin)).toBe(true);
+    expect(grace.targetSec).toBeCloseTo(4 * SPB + 0.002, 3);
+    expect(main.targetSec - grace.targetSec).toBeCloseTo(main.onsetSec - grace.onsetSec, 9);
+    expect(main.targetSec - 4 * SPB).toBeGreaterThan(0.03);
+  });
+
+  it("pins a flam whose main stroke is late but whose grace is before the line", () => {
+    const t = take([{ beat: 1 }, { beat: 2 }, { beat: 3 }, { beat: 4, missMs: -15, seed: 9 }, { beat: 4, missMs: 10 }, { beat: 5 }, { beat: 6 }]);
+    t.hits[3].vel = 50;
+    const res = analyze(t, song, { pinSec: 4 * SPB });
+    expect(res.hits[3]).toMatchObject({ status: "fix", pin: true });
+    expect(res.hits[3].targetSec).toBeCloseTo(4 * SPB + 0.002, 3);
+  });
+
   it("leaves a downbeat 5 ms late alone", () => {
     const res = pinned(5);
     expect(res.hits[3].status).toBe("ok");

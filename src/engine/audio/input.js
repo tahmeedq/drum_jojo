@@ -59,6 +59,8 @@ export const AudioIn = {
       await ctx.audioWorklet.addModule(url); loaded = true;
     }
     const track = stream.getAudioTracks()[0];
+    // Unplugged mid-take: close, so the panels say no kit sound is coming in.
+    track.addEventListener("ended", () => { if (stream && stream.getAudioTracks()[0] === track) AudioIn.close(); });
     label = track.label || "Audio input";
     store.audioIn = id || track.getSettings().deviceId || null; saveStore();
     src = ctx.createMediaStreamSource(stream);

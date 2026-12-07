@@ -47,9 +47,10 @@ function onsetOf({ mono, env, frame, rate }, t, from, to) {
   return (best * frame) / rate;
 }
 
-// pinSec: the section's first bar line, in seconds from audio sample 0. An
-// anchor on it that starts before line + 2 ms is moved there whatever the
-// tolerance (pin: true), so the exported section never opens mid-attack.
+// pinSec: the section's first bar line, in seconds from audio sample 0. A
+// group on it whose first stroke starts before line + 2 ms is moved so that
+// stroke is there, whatever the tolerance (pin: true), so the exported
+// section never opens mid-attack.
 export function analyze(take, song, { tolMs = 25, pinSec = null } = {}) {
   const bpm = take.bpm || song.bpm, spb = 60 / bpm, bpb = beatsPerBar(song);
   const bars = new Map();
@@ -132,14 +133,18 @@ export function analyze(take, song, { tolMs = 25, pinSec = null } = {}) {
     const onBar = Math.abs(p.target / bpb - Math.round(p.target / bpb)) < 1e-9;
     const targetSec = p.gridSec + (onBar ? BAR_LINE : 0);
     const miss = p.lead.onsetSec + offsetSec - p.gridSec;
-    const move = targetSec - (p.lead.onsetSec + offsetSec);
     const first = p.members[0].onsetSec, last = p.members.at(-1).onsetSec;
     const prev = plan[g - 1]?.members, prevLast = prev ? prev.at(-1).onsetSec : null;
     const nextFirst = g < plan.length - 1 ? plan[g + 1].members[0].onsetSec : null;
-    const pin = pinSec !== null && Math.abs(p.gridSec - pinSec) < 1e-6 && p.lead.onsetSec + offsetSec < pinSec + BAR_LINE;
+    // The pin is judged and placed on the group's first stroke: a flam grace
+    // ahead of the downbeat goes 2 ms after the line and the main stroke
+    // lands later by the flam's width, so the file never opens in the grace.
+    const pin = pinSec !== null && Math.abs(p.gridSec - pinSec) < 1e-6 && first + offsetSec < pinSec + BAR_LINE;
+    const graced = pin && first < p.lead.onsetSec;
+    const move = graced ? p.gridSec + BAR_LINE - (first + offsetSec) : targetSec - (p.lead.onsetSec + offsetSec);
     let status = "fix", why;
     if (!pin && Math.abs(miss) * 1000 <= tolMs) status = "ok";
-    else if (Math.abs(miss) > MAX_MOVE) [status, why] = ["retake", "too far"];
+    else if (Math.abs(miss) > MAX_MOVE || (graced && Math.abs(move) > MAX_MOVE)) [status, why] = ["retake", "too far"];
     else if ((prevLast !== null && first + move - prevLast <= NEIGHBOUR) ||
       (nextFirst !== null && nextFirst - (last + move) <= NEIGHBOUR)) [status, why] = ["retake", "crowded"];
     else if (move > 0 && prev && first - prev[0].onsetSec < HEAD + MIN_DECAY) {

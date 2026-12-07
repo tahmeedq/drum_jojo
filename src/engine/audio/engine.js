@@ -6,6 +6,7 @@
 export const Audio = {
   ctx: null, master: null, bus: null, conv: null, revGain: null, comp: null,
   kitGain: null, clickGain: null, monitorGain: null, backingGain: null,
+  listenGain: null, listenSongGain: null,
   clickPct: 90,
 
   init() {
@@ -38,6 +39,13 @@ export const Audio = {
     //  • the click is routed dry, after the compressor, so a loud song or
     //    busy kit can never duck it.
     //  • the backing track is dry (no room reverb) into master.
+    //  • the Record panel's listen-back (take + song) is dry too, past the
+    //    compressor, so the kit never ducks the song (it sounds like the fix
+    //    pumping). Silent unless something plays into it.
+    const listenGain = this.listenGain = ctx.createGain();
+    listenGain.connect(ctx.destination);
+    const listenSongGain = this.listenSongGain = ctx.createGain(); listenSongGain.gain.value = 0.8;
+    listenSongGain.connect(listenGain);
     const kitGain = this.kitGain = ctx.createGain(); kitGain.gain.value = 0.85;
     const monitorGain = this.monitorGain = ctx.createGain(); monitorGain.gain.value = 0.8;
     kitGain.connect(bus); monitorGain.connect(bus);
@@ -64,9 +72,11 @@ export const Audio = {
     this.applyClick();
   },
   // The click bypasses master, so master's gain is applied to it here. It gets
-  // extra headroom (×1.6) because its synth peak is low.
+  // extra headroom (×1.6) because its synth peak is low. Listen-back bypasses
+  // master too and follows it the same way.
   applyClick() {
     if (this.clickGain) this.clickGain.gain.value = this.clickPct / 100 * 1.6 * this.master.gain.value;
+    if (this.listenGain) this.listenGain.gain.value = this.master.gain.value;
   },
   setReverb(v) { if (this.revGain) this.revGain.gain.value = v; },
 

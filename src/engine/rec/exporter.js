@@ -38,12 +38,13 @@ export function sectionAudio(k) {
 }
 
 // Each section keeps up to a bar of ring-out, summed over the start of what
-// follows so a crash across a section line is not cut.
+// follows so a crash across a section line is not cut. The file runs a bar
+// past the song's last bar so the last section's ring-out is not cut either.
 export function songAudio(keptList, { totalBars, beats, bpm }) {
   if (!keptList.length) return null;
   const rate = keptList[0].rate, bar = (beats * 60) / bpm;
   const nCh = Math.max(...keptList.map((k) => k.chans.length));
-  const out = Array.from({ length: nCh }, () => new Float32Array(secToSamples(totalBars * bar, rate)));
+  const out = Array.from({ length: nCh }, () => new Float32Array(secToSamples((totalBars + 1) * bar, rate)));
   for (const k of keptList) {
     const src = resample(fadeOut(cut(k, secToSamples(sectionSec(k) + bar, k.rate)), k.rate), k.rate, rate);
     const at = secToSamples((k.sec.firstBar - 1) * bar, rate);

@@ -67,7 +67,7 @@ describe("songAudio", () => {
     const out = songAudio([kept({ firstBar: 3 }), kept({ firstBar: 11, hits: [{ beat: 1 }] })], opts);
     const rate = 48000, ch = out.chans[0];
     expect(out.rate).toBe(rate);
-    expect(ch.length).toBe(Math.round(12 * BAR * rate));
+    expect(ch.length).toBe(Math.round(13 * BAR * rate)); // the song and a bar of ring-out
     const at = onsets(ch, rate);
     expect(at).toHaveLength(2);
     expect(at[0]).toBeCloseTo(2 * BAR, 4);
@@ -86,10 +86,18 @@ describe("songAudio", () => {
     expect(at[2]).toBeCloseTo(4 * BAR + 2 * SPB, 4);
   });
 
+  it("keeps the last section's ring-out past the song's last bar", () => {
+    const k = kept({ firstBar: 11, hits: [{ beat: 0 }, { beat: 8 + 0.5 / SPB }], bars: 4 });
+    const at = onsets(songAudio([k], opts).chans[0], 48000);
+    expect(at).toHaveLength(2);
+    expect(at[1]).toBeCloseTo(12 * BAR + 0.5, 4);
+    expect(onsets(songAudio([k], opts).chans[0], 48000)[0]).toBeCloseTo(10 * BAR, 4); // still from bar 1
+  });
+
   it("lines up takes recorded at different sample rates", () => {
     const out = songAudio([kept({ firstBar: 3, rate: 44100 }), kept({ firstBar: 11, rate: 48000 })], opts);
     expect(out.rate).toBe(44100);
-    expect(out.chans[0].length).toBe(Math.round(12 * BAR * 44100));
+    expect(out.chans[0].length).toBe(Math.round(13 * BAR * 44100));
     const at = onsets(out.chans[0], 44100);
     expect(Math.abs(at[0] - 2 * BAR)).toBeLessThan(0.001);
     expect(Math.abs(at[1] - 10 * BAR)).toBeLessThan(0.001);

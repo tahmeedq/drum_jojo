@@ -52,6 +52,15 @@ export const takes = [];         // {n, hits:[{note,vel,beat,t}], startBeat, end
 // Where a take's ring-out tail ends: a bar after the take, or just before the next pass's first hit.
 export const tailEnd = (endTime, barSec, nextHit) =>
   nextHit === null ? endTime + barSec : Math.max(endTime, Math.min(endTime + barSec, nextHit - TAIL_GAP));
+// A take's audio sizes, in samples from its start (input delay `lag` on both ends): n(t) for
+// any ctx time, the coach span, the span with its tail, where the tail starts, and the fade
+// a tail cut short by the next pass gets. nCoach is sized the way it always was.
+export function takeSpans({ startTime, endTime, coachEnd, audioEnd, lag, rate, cut }) {
+  const n = (b) => Math.max(0, Math.round((b + lag - (startTime + lag)) * rate));
+  const nCoach = n(coachEnd), nTail = n(audioEnd), tailFrom = n(endTime);
+  const fade = cut ? Math.min(nTail - tailFrom, Math.round(TAIL_FADE * rate)) : 0;
+  return { n, nCoach, nTail, tailFrom, fade };
+}
 
 // Beats per bar — one pattern cycle, as the scheduler counts it (custom patterns can hold several bars).
 const beatsPerBar = () => (S.current && S.current._steps ? S.current._steps / S.current.sub / (S.current.bars || 1) : 4);
@@ -126,15 +135,15 @@ function settleAudio(force = false) {
     const lag = L ?? audioLag ?? (Audio.ctx.baseLatency || 0) + (Audio.ctx.outputLatency || 0) + 0.01;
     // One slice from the same start serves both spans; sliceAudio sizes each the way it always
     // has, so the coach span is sample for sample what it was before tails.
-    const a = sliceAudio(t.startTime + lag, last + lag), n = (b) => Math.max(0, Math.round((b + lag - (t.startTime + lag)) * a.rate));
-    const nCoach = n(coachEnd), nTail = n(t.audioEnd), tailFrom = n(t.endTime);
+    const a = sliceAudio(t.startTime + lag, last + lag);
+    const cut = hit !== null && hit - TAIL_GAP < t.endTime + bar;
+    const { nCoach, nTail, tailFrom, fade } = takeSpans({ startTime: t.startTime, endTime: t.endTime, coachEnd, audioEnd: t.audioEnd, lag, rate: a.rate, cut });
     const coach = a.chans.map((c) => c.subarray(0, nCoach));
     let peak = 0;
     for (const ch of coach) for (let i = 0; i < ch.length; i++) { const v = ch[i] < 0 ? -ch[i] : ch[i]; if (v > peak) peak = v; }
     if (!t.hits.length && peak < 0.01) { takes.splice(takes.indexOf(t), 1); takes.forEach((x, i) => (x.n = i + 1)); emit("recTake", { takes: takes.length }); continue; }
     // A tail cut by the next pass fades out. When the coach span runs over that fade (a pass
     // closing at a stop keeps 1 s), the tail gets its own copy so the coach audio stays as played.
-    const cut = hit !== null && hit - TAIL_GAP < t.endTime + bar, fade = cut ? Math.min(nTail - tailFrom, Math.round(TAIL_FADE * a.rate)) : 0;
     const chans = a.chans.map((c) => (fade && nCoach > nTail - fade ? c.slice(0, nTail) : c.subarray(0, nTail)));
     for (const ch of chans) for (let i = 0; i < fade; i++) ch[nTail - 1 - i] *= i / fade;
     t.audio = { rate: a.rate, chans, tailFrom, coach, lag, peak };

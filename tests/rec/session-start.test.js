@@ -91,6 +91,25 @@ describe("Session start and stop", () => {
     expect(now()).toEqual(before);
   });
 
+  it("measures no take while recording, and does once stopped", async () => {
+    const { makeTake } = await import("../helpers/synth.js");
+    const t = { ...makeTake({ bpm: 75, bars: 4, hits: [0, 4, 5, 6, 7, 8].map((beat, k) => ({ beat, seed: k + 1 })) }), startBeat: 0, endBeat: 16, bpm: 75, name: "Test" };
+    const job = [{ take: t, sec: verse, opts: { fixed: true, leave: [] } }];
+    const seen = [];
+    const off = on("recAnalysis", (d) => seen.push(d.take));
+    Session.start(verse);
+    Session.warm(job);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(seen).toEqual([]);
+    expect(Session.analysisReady(t, verse, job[0].opts)).toBeNull();
+    Session.stop();
+    Session.warm(job);
+    await new Promise((r) => setTimeout(r, 30));
+    off();
+    expect(seen).toEqual([t]);
+    expect(Session.analysisReady(t, verse, job[0].opts)).not.toBeNull();
+  });
+
   it("clears the section when another song is opened", () => {
     Session.start(verse);
     Session.stop();

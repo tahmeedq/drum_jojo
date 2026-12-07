@@ -8,9 +8,11 @@ import { sectionsOf, sectionKey, rangeSection } from "../../src/engine/rec/secti
 import { sectionAudio } from "../../src/engine/rec/exporter.js";
 import { analyze } from "../../src/engine/rec/timing.js";
 import { fixTake } from "../../src/engine/rec/fix.js";
-import { getKept, deleteKept } from "../../src/engine/rec/db.js";
+import { getKept, deleteKept, putKept, listKept } from "../../src/engine/rec/db.js";
+import { on } from "../../src/engine/state.js";
+import { Audio } from "../../src/engine/audio/engine.js";
 import {
-  Session, toKept, canKeep, covers, leadStart, analyzeTake, exportSection, exportSong,
+  Session, toKept, canKeep, covers, touches, overlapping, leadStart, analyzeTake, exportSection, exportSong,
   fixLeave, relabel, listenFrom, sectionIn,
 } from "../../src/engine/rec/session.js";
 
@@ -79,6 +81,35 @@ describe("covers and canKeep", () => {
   });
   it("allows a whole take at the song's tempo", () => {
     expect(canKeep(takeAt(4, []), verse, song)).toEqual({ ok: true });
+  });
+  it("refuses a take whose kit sound stopped while MIDI hits kept coming", () => {
+    const t = takeAt(4, quarters(4));
+    expect(canKeep(t, verse, song)).toEqual({ ok: true });
+    const cut = Math.round(4 * SPB * RATE); // silence from the section's first bar line on
+    t.audio = { ...t.audio, chans: t.audio.chans.map((c) => { const x = c.slice(); x.fill(0, cut); return x; }) };
+    expect(canKeep(t, verse, song)).toEqual({ ok: false, reason: "The kit sound stopped during this take" });
+    // No MIDI hits in the section: a quiet pass is not a cut.
+    expect(canKeep({ ...t, hits: t.hits.filter((h) => h.beat < 8) }, verse, song)).toEqual({ ok: true });
+  });
+});
+
+describe("touches", () => {
+  it("takes a take stopped inside the section, not one stopped in its lead-in or begun after it", () => {
+    expect(touches(takeAt(4, [], { endBeat: 12 }), verse, song)).toBe(true);
+    expect(touches(takeAt(4, []), verse, song)).toBe(true);
+    expect(touches(takeAt(4, [], { endBeat: 8 }), verse, song)).toBe(false);
+    expect(touches(takeAt(9, []), verse, song)).toBe(false);
+    // A Verse take's lead-in sits in the Intro: it is not an Intro take.
+    expect(touches(takeAt(4, []), sectionsOf(song)[0], song)).toBe(false);
+  });
+});
+
+describe("overlapping", () => {
+  const k = (firstBar, lastBar) => ({ key: `Test|${firstBar}|${lastBar}`, sec: { name: "x", firstBar, lastBar } });
+  it("finds the kept takes that share a bar with the section", () => {
+    const list = [k(1, 2), k(3, 4), k(4, 6), k(7, 8)];
+    expect(overlapping(list, verse).map((x) => x.key)).toEqual(["Test|3|4", "Test|4|6"]);
+    expect(overlapping(list, { firstBar: 9, lastBar: 9 })).toEqual([]);
   });
 });
 
@@ -222,8 +253,41 @@ describe("analysis", () => {
     expect(Session.analysis(t, verse, { fixed: false })).toBe(off);
   });
 
+  it("measures off the critical path: nothing until warmed, then the same result", async () => {
+    const t = takeAt(4, quarters(4, -8)), o = { fixed: true, leave: [] };
+    expect(Session.analysisReady(t, verse, o)).toBeNull();
+    const done = new Promise((r) => { const off = on("recAnalysis", (d) => { if (d.take === t) { off(); r(); } }); });
+    Session.warm([{ take: t, sec: verse, opts: o }]);
+    expect(Session.analysisReady(t, verse, o)).toBeNull(); // not inside the call
+    await done;
+    const a = Session.analysisReady(t, verse, o);
+    expect(a.hits[4]).toMatchObject({ status: "fix", pin: true });
+    expect(Session.analysis(t, verse, o)).toBe(a);
+  });
+
   it("waits for the audio", () => {
     expect(Session.analysis({ ...takeAt(4, quarters(4)), audio: "pending" }, verse)).toBeNull();
+  });
+
+  it("plays listen-back dry, past the glue compressor, from the same fix as the labels", () => {
+    const t = takeAt(4, quarters(4, -8));
+    const conn = [], copied = [], fakeSrc = { connect: (n) => conn.push(n), start() {}, stop() {} };
+    const saved = { ctx: Audio.ctx, listenGain: Audio.listenGain };
+    Audio.ctx = {
+      currentTime: 0, resume() {},
+      createBuffer: (n, len) => ({ duration: len / RATE, copyToChannel: (c) => copied.push(c) }),
+      createBufferSource: () => fakeSrc,
+    };
+    Audio.listenGain = { name: "listen" };
+    Object.assign(S, { mode: "song", playing: false, click: false });
+    try {
+      Session.listen(t, verse, { fixed: true, leave: [] });
+      Session.stopListen();
+    } finally {
+      Object.assign(Audio, saved);
+    }
+    expect(conn).toEqual([{ name: "listen" }]);
+    expect(copied[0]).toBe(Session.run(t, verse, { fixed: true, leave: [] }).chans[0]);
   });
 
   it("measures a take with no kit sound and marks nothing to fix", () => {
@@ -238,10 +302,71 @@ describe("Session", () => {
   beforeEach(() => { S.song = song; store.recTolMs = 25; takes.length = 0; });
   afterEach(async () => { await deleteKept(sectionKey(song.name, verse)); });
 
-  it("lists the takes that cover a section", () => {
+  it("lists the takes of a section, a take stopped part way through included", () => {
     const whole = takeAt(4, []), short = takeAt(4, [], { endBeat: 12 }), other = { ...takeAt(4, []), name: "Other" };
-    takes.push(whole, short, other);
-    expect(Session.takesFor(verse)).toEqual([whole]);
+    const leadOnly = takeAt(4, [], { endBeat: 7 });
+    takes.push(whole, short, other, leadOnly);
+    expect(Session.takesFor(verse)).toEqual([whole, short]);
+  });
+
+  it("counts the takes of the open song that are not kept", async () => {
+    const a = takeAt(4, quarters(4)), b = takeAt(4, quarters(4)), other = { ...takeAt(4, []), name: "Other" };
+    takes.push(a, b, other);
+    Object.assign(S, { mode: "song" });
+    expect(Session.unkeptCount()).toBe(2);
+    await Session.keep(a, verse, {});
+    expect(Session.unkeptCount()).toBe(1);
+  });
+
+  it("replaces the kept takes whose bars it shares, and only the ones the owner was asked about", async () => {
+    const wide = rangeSection(song, 2, 3); // bars 3-5
+    await putKept(sectionKey(song.name, wide), { ...toKept(takeAt(4, quarters(4), { endBeat: 20 }), wide, song), savedAt: 1 });
+    await expect(Session.keep(takeAt(4, quarters(4)), verse, {}))
+      .rejects.toThrow("Another take was kept for these bars meanwhile. Press Keep again.");
+    expect((await listKept(song.name)).map((k) => k.key)).toEqual([sectionKey(song.name, wide)]);
+    const seen = [];
+    const off = on("keptChanged", (d) => seen.push(d.songName));
+    await Session.keep(takeAt(4, quarters(4)), verse, { replacing: [sectionKey(song.name, wide)] });
+    off();
+    expect((await listKept(song.name)).map((k) => k.key)).toEqual([sectionKey(song.name, verse)]);
+    expect(seen).toEqual([song.name]);
+  });
+
+  it("removes a kept take", async () => {
+    const kept = await Session.keep(takeAt(4, quarters(4)), verse, {});
+    const seen = [];
+    const off = on("keptChanged", (d) => seen.push(d.songName));
+    await Session.removeKept(kept);
+    off();
+    expect(await getKept(kept.key)).toBeNull();
+    expect(seen).toEqual([song.name]);
+  });
+
+  it("refuses the whole song when two kept takes share bars", async () => {
+    const a = toKept(takeAt(4, quarters(4)), verse, song);
+    const wide = rangeSection(song, 2, 3);
+    const b = toKept(takeAt(4, quarters(4), { endBeat: 20 }), wide, song);
+    expect(() => exportSong([a, b], song)).toThrow("Two kept takes cover the same bars: Verse (bars 3-4) and bars 3-5");
+  });
+
+  it("keeps a hit on the section's last 16th in the section file", async () => {
+    const t = takeAt(4, [...quarters(4), { beat: 15.75, seed: 90 }]);
+    await Session.keep(t, verse, {});
+    const kept = await getKept(sectionKey(song.name, verse));
+    expect(kept.hits.map((h) => h.beat)).toContain(t.hits.at(-1).beat);
+    const out = exportSection(kept, song).chans[0], at = Math.round(7.75 * SPB * RATE);
+    expect(out.length).toBe(Math.round(8 * SPB * RATE));
+    expect(firstSound(out.subarray(at - 4800)) - 4800).toBeGreaterThan(-48); // on its 16th, within 1 ms
+    expect(Math.max(...out.subarray(at, at + 480).map(Math.abs))).toBeGreaterThan(0.5);
+  });
+
+  it("starts the file on a flam's grace, not inside its decay", async () => {
+    // The Verse downbeat on time with a soft grace 25 ms before it.
+    const t = takeAt(4, [...quarters(4), { beat: 8, missMs: -25, seed: 91 }]);
+    t.hits.at(-1).vel = 50;
+    await Session.keep(t, verse, {});
+    const out = exportSection(await getKept(sectionKey(song.name, verse)), song).chans[0];
+    expect(Math.abs(firstSound(out) / RATE - 0.002)).toBeLessThan(0.0005);
   });
 
   it("keeps a take with Fix off and still starts the file clear of the downbeat's attack", async () => {
@@ -288,7 +413,7 @@ describe("Session", () => {
   it("puts a kept section in place in the whole song", async () => {
     await Session.keep(takeAt(4, quarters(4)), verse, { fixed: true, leave: [] });
     const out = exportSong([await getKept(sectionKey(song.name, verse))], song);
-    expect(out.chans[0].length).toBe(Math.round(5 * 4 * SPB * RATE));
+    expect(out.chans[0].length).toBe(Math.round(6 * 4 * SPB * RATE)); // 5 bars and the last one's ring-out
     expect(Math.abs(firstSound(out.chans[0]) / RATE - 8 * SPB - 0.002)).toBeLessThan(0.0005);
   });
 });

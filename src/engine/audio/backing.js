@@ -135,17 +135,20 @@ export const Backing = {
     emit("backing", state());
   },
 
-  // The song from `beat`, on its own source started at ctx time `when`, with
-  // the transport stopped. Returns its stop function: a no-op when there is
-  // nothing to play (no file, another song, or a tempo the file can't follow).
-  playFrom(when, beat, bpm) {
+  // The song from `beat`, on its own source started at ctx time `when` into
+  // `out`, with the transport stopped. Returns its stop function: a no-op when
+  // there is nothing to play (no file, another song, or a tempo the file can't follow).
+  playFrom(when, beat, bpm, out = Audio.backingGain) {
     if (!loaded() || !S.song || S.song.name !== song || bpm !== S.song.bpm) return () => {};
     const b = buffer(), p = listenPoint(when, beat, bpm, offsetMs);
     if (p.offset >= b.duration) return () => {};
     const s = Audio.ctx.createBufferSource();
-    s.buffer = b; s.connect(Audio.backingGain); s.start(p.when, p.offset);
+    s.buffer = b; s.connect(out); s.start(p.when, p.offset);
     return () => { try { s.stop(); } catch (e) {} };
   },
 
-  setVolume(v) { if (Audio.backingGain) Audio.backingGain.gain.value = v / 100; },
+  setVolume(v) {
+    if (Audio.backingGain) Audio.backingGain.gain.value = v / 100;
+    if (Audio.listenSongGain) Audio.listenSongGain.gain.value = v / 100;
+  },
 };

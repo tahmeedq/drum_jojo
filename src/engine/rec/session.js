@@ -5,7 +5,8 @@
    Every decision that can be pure is an exported function (unit
    tested under node); Session holds only the side effects.
    Events: "recSession" {section, state: "idle"|"recording"},
-           "keptChanged" {songName}, "recListen" {take, fixed}.
+           "keptChanged" {songName}, "recListen" {take, fixed},
+           "recAnalysis" {take} (a warmed take's timing is ready).
    ============================================================ */
 import { S, emit, on } from "../state.js";
 import { store } from "../core/store.js";
@@ -19,12 +20,13 @@ import { analyze } from "./timing.js";
 import { fixTake } from "./fix.js";
 import { sectionAudio, songAudio, sectionFileName, songFileName } from "./exporter.js";
 import { barOfPart, beatsPerBar, sectionKey } from "./sections.js";
-import { putKept, getKept, listKept } from "./db.js";
+import { listKept, replaceKept, deleteKept } from "./db.js";
 
 const HALF16 = 1 / 8;      // beats: how far a take's ends may miss a bar line
 const MAX_LEAD = 2;        // bars of lead-in a kept take holds at most
 const TAIL_FADE = 0.02;
 const CANT_MOVE = "can't move cleanly";
+const KIT_GONE = 0.01;     // peak below this while MIDI hits come in: the input was lost
 const NO_AUDIO = { rate: 48000, chans: [] };
 
 /* ---- pure ---- */
@@ -47,6 +49,37 @@ export function covers(take, sec, song) {
   return take.startBeat <= from + HALF16 && take.endBeat >= to - HALF16;
 }
 
+// A take of this section, whole or stopped part way: it began by the
+// section's first bar line and played past it. A take that only reaches in
+// with its lead-in belongs to the section after.
+export function touches(take, sec, song) {
+  const { from } = sectionBeats(sec, song);
+  return take.startBeat <= from + HALF16 && take.endBeat > from + HALF16;
+}
+
+// Kept takes sharing at least one bar with `sec`.
+export const overlapping = (keptList, sec) =>
+  keptList.filter((k) => k.sec.firstBar <= sec.lastBar && sec.firstBar <= k.sec.lastBar);
+
+const barsOf = (sec) => `bars ${sec.firstBar}-${sec.lastBar}`;
+const named = (sec) => (sec.name === barsOf(sec) ? sec.name : `${sec.name} (${barsOf(sec)})`);
+
+// Loudest kit sample over the section's bars, once per take and section.
+const peaks = new WeakMap();   // take.audio -> Map(section key -> peak)
+function sectionPeak(take, sec, song) {
+  const { from, to } = sectionBeats(sec, song), { rate, chans } = take.audio, spb = 60 / take.bpm;
+  const key = `${from}|${to}`, memo = peaks.get(take.audio) || new Map();
+  peaks.set(take.audio, memo);
+  if (!memo.has(key)) {
+    const a = Math.max(0, Math.round((from - take.startBeat) * spb * rate));
+    const b = Math.min(chans[0].length, Math.round((to - take.startBeat) * spb * rate));
+    let peak = 0;
+    for (const c of chans) for (let i = a; i < b; i++) { const v = c[i] < 0 ? -c[i] : c[i]; if (v > peak) peak = v; }
+    memo.set(key, peak);
+  }
+  return memo.get(key);
+}
+
 // A section of this song as it is now: whole parts, bars counted from part 1.
 export function sectionIn(song, sec) {
   if (!song || !sec) return false;
@@ -64,6 +97,9 @@ export function canKeep(take, sec, song) {
   if (take.bpm !== song.bpm) return no("The song's tempo changed since this take");
   if (take.audio === "pending") return no("Still saving the audio");
   if (!take.audio) return no("No kit sound was recorded");
+  const { from, to } = sectionBeats(sec, song);
+  const played = take.hits.some((h) => h.beat >= from - HALF16 && h.beat < to - HALF16);
+  if (played && sectionPeak(take, sec, song) < KIT_GONE) return no("The kit sound stopped during this take");
   return { ok: true };
 }
 
@@ -90,7 +126,9 @@ export function fixLeave(a, { fixed = true, leave = [] } = {}) {
 
 // analyze() with the section's first bar line pinned, then fixTake() with the
 // leave set; the labels are what that fix did. A take without kit sound is
-// measured on its MIDI times alone (and nothing moves).
+// measured on its MIDI times alone (and nothing moves). A take without MIDI
+// hits has nothing to measure: no slide, no fix and no bar-line pin either
+// (the pin moves a hit), so its audio goes out exactly as played.
 export function fixRun(take, sec, song, tolMs, opts) {
   const audio = take.audio && take.audio.chans ? take.audio : NO_AUDIO;
   const pinSec = sec ? ((sectionBeats(sec, song).from - take.startBeat) * 60) / (take.bpm || song.bpm) : null;
@@ -147,6 +185,10 @@ export const exportSection = (kept, song) => sectionAudio({ ...kept, chans: kept
 export function exportSong(keptList, song) {
   const off = keptList.find((k) => k.bpm !== song.bpm);
   if (off) throw new Error(`A kept section was recorded at a different tempo: ${off.sec.name}`);
+  keptList.forEach((a, i) => {
+    const b = overlapping(keptList.slice(i + 1), a.sec)[0];
+    if (b) throw new Error(`Two kept takes cover the same bars: ${named(a.sec)} and ${named(b.sec)}`);
+  });
   return songAudio(
     keptList.map((k) => ({ ...k, chans: keptAudio(k, song).chans })),
     { totalBars: barOfPart(song, song.parts.length) - 1, beats: beatsPerBar(song), bpm: song.bpm },
@@ -158,7 +200,9 @@ export function exportSong(keptList, song) {
 let rec = null;           // what recording changed: { loop, mute, armed } to put back
 let owner = null;         // the song Session.section belongs to
 let lv = null;            // listen-back: { q, i, end, src, stopSong, timer }
-const cache = new WeakMap();  // take -> { key, a }
+const cache = new WeakMap();  // take -> { key, run }: the fixRun its labels, Listen and Keep share
+const keptTakes = new WeakSet();
+let queue = [], ticking = false;  // takes waiting to be measured, one per idle slice
 
 function download(chans, rate, name) {
   const url = URL.createObjectURL(new Blob([wavBytes(chans, rate)], { type: "audio/wav" }));
@@ -190,6 +234,43 @@ function sync() {
   }
 }
 on("view", sync);
+
+const keyOf = (sec, { fixed = true, leave = [] } = {}) =>
+  `${store.recTolMs}|${sec ? sectionKey(S.song.name, sec) : ""}|${fixed}|${[...leave].sort((x, y) => x - y)}`;
+const cached = (take, sec, opts) => { const c = cache.get(take); return c && c.key === keyOf(sec, opts) ? c.run : null; };
+
+// Measuring a take is heavy (~200 ms for a long stereo one), and the
+// scheduler only looks 120 ms ahead: never while the transport runs.
+const idle = (f) => (typeof requestIdleCallback === "function" ? requestIdleCallback(f, { timeout: 100 }) : setTimeout(f, 0));
+function tick() {
+  ticking = false;
+  if (rec || S.playing) { queue = []; return; }
+  const job = queue.shift();
+  if (!job) return;
+  if (job.song === S.song && job.take.audio !== "pending" && !cached(job.take, job.sec, job.opts)) {
+    Session.run(job.take, job.sec, job.opts);
+    emit("recAnalysis", { take: job.take });
+  }
+  if (queue.length) { ticking = true; idle(tick); }
+}
+
+function playBack(take, chans, rate, fromBar, what) {
+  Recorder.stopPreview();
+  Audio.init(); Audio.resume();
+  const bpb = beatsPerBar(S.song), spb = 60 / take.bpm;
+  const { beat: from, takeOffset } = listenFrom(take, S.song, fromBar), t0 = Audio.now() + 0.15;
+  const buf = Audio.ctx.createBuffer(chans.length, chans[0].length, rate);
+  chans.forEach((c, k) => buf.copyToChannel(c, k));
+  const src = Audio.ctx.createBufferSource();
+  src.buffer = buf; src.connect(Audio.listenGain); src.start(t0, takeOffset);
+  const stopSong = Backing.playFrom(t0, from, take.bpm, Audio.listenSongGain);
+  const q = [];
+  if (S.click) for (let b = Math.ceil(from - 1e-9); b < take.endBeat; b++) q.push({ time: t0 + (b - from) * spb, accent: b % bpb === 0 });
+  owner = S.song;
+  lv = { q, i: 0, src, stopSong, end: t0 + buf.duration - takeOffset, timer: setInterval(pump, 25) };
+  pump();
+  emit("recListen", what);
+}
 
 function pump() {
   const horizon = Audio.now() + 0.12;
@@ -223,45 +304,83 @@ export const Session = {
     finish();
   },
 
+  // Takes of this section, whole or stopped part way (canKeep says which).
   takesFor(sec) {
     sync();
-    return S.song ? takes.filter((t) => t.name === S.song.name && covers(t, sec, S.song)) : [];
+    return S.song ? takes.filter((t) => t.name === S.song.name && touches(t, sec, S.song)) : [];
+  },
+
+  // Takes of the open song that were never kept: what the coach panel's
+  // "clear" would throw away.
+  unkeptCount() {
+    if (S.mode !== "song" || !S.song) return 0;
+    return takes.filter((t) => t.name === S.song.name && !keptTakes.has(t)).length;
+  },
+
+  // The fix and its labels for this leave set, measured now if not yet.
+  // Labels, Listen and Keep all read this one result.
+  run(take, sec, opts) {
+    sync();
+    const hit = cached(take, sec, opts);
+    if (hit) return hit;
+    const r = fixRun(take, sec, S.song, store.recTolMs, opts);
+    cache.set(take, { key: keyOf(sec, opts), run: r });
+    return r;
   },
 
   // null while the take's audio is still coming in. The labels are what an
   // export with this leave set does; with `fixed` false every fix but the
-  // bar-line pin is `left`.
-  analysis(take, sec = Session.section, { leave = [], fixed = true } = {}) {
+  // bar-line pin is `left`. Synchronous: the panel uses analysisReady + warm.
+  analysis(take, sec = Session.section, opts = {}) {
+    if (take.audio === "pending") return null;
+    return Session.run(take, sec, opts).analysis;
+  },
+
+  // The analysis if it is already measured, else null: never measures.
+  analysisReady(take, sec, opts = {}) {
     sync();
     if (take.audio === "pending") return null;
-    const key = `${store.recTolMs}|${sec ? sectionKey(S.song.name, sec) : ""}|${fixed}|${[...leave].sort((x, y) => x - y)}`;
-    const hit = cache.get(take);
-    if (hit && hit.key === key) return hit.a;
-    const a = analyzeTake(take, sec, S.song, store.recTolMs, { fixed, leave });
-    cache.set(take, { key, a });
-    return a;
+    const r = cached(take, sec, opts);
+    return r ? r.analysis : null;
+  },
+
+  // Measure these jobs [{take, sec, opts}] in order, one per idle slice, each
+  // announced with "recAnalysis". Replaces any earlier list. Nothing runs
+  // while the transport does; ask again after a stop.
+  warm(jobs) {
+    queue = jobs.map((j) => ({ ...j, song: S.song }));
+    if (!ticking && queue.length) { ticking = true; idle(tick); }
   },
 
   canKeep(take, sec) { sync(); return canKeep(take, sec, S.song); },
 
-  keptFor(sec) { return getKept(sectionKey(S.song.name, sec)); },
   keptList() { return listKept(S.song.name); },
 
-  // Replaces any earlier kept take of the section (the panel asks first).
-  async keep(take, sec, { fixed = true, leave = [] } = {}) {
+  // Replaces the kept takes sharing bars with the section, which the panel
+  // named in its confirm (`replacing`, their keys); one kept since then
+  // would go unasked, so the keep is refused instead.
+  async keep(take, sec, { fixed = true, leave = [], replacing = [] } = {}) {
     sync();
     const song = S.song, ok = canKeep(take, sec, song);
     if (!ok.ok) throw new Error(ok.reason);
     const kept = { ...toKept(take, sec, song, { fixed, leave, tolMs: store.recTolMs }), savedAt: Date.now() };
-    await putKept(kept.key, kept);
+    const old = overlapping(await listKept(song.name), sec).map((k) => k.key);
+    if (old.some((key) => !replacing.includes(key))) throw new Error("Another take was kept for these bars meanwhile. Press Keep again.");
+    await replaceKept(kept.key, kept, old.filter((key) => key !== kept.key));
+    keptTakes.add(take);
     emit("keptChanged", { songName: song.name });
     return kept;
   },
 
-  async send(sec) {
+  async removeKept(kept) {
+    await deleteKept(kept.key);
+    emit("keptChanged", { songName: kept.songName });
+  },
+
+  async send(kept) {
     sync();
-    const song = S.song, kept = await getKept(sectionKey(song.name, sec));
-    if (!kept) throw new Error("Nothing kept for this section yet");
+    const song = S.song;
+    if (!song || kept.songName !== song.name) throw new Error("This take belongs to another song");
     const out = exportSection(kept, song);
     download(out.chans, out.rate, sectionFileName(song.name, kept.sec));
   },
@@ -274,29 +393,25 @@ export const Session = {
     download(out.chans, out.rate, songFileName(song.name));
   },
 
-  // The take's own sound, raw or fixed, from `fromBar`, with the song audio
+  // The take's own sound from `fromBar`, raw or as it goes out (this fix
+  // setting and leave set: the same run as the labels), with the song audio
   // and the click if they are on, all started together on the audio clock.
   // The transport stays stopped.
-  listen(take, sec = Session.section, { fixed = false, leave = [], fromBar = null } = {}) {
+  listen(take, sec = Session.section, { raw = false, fixed = true, leave = [], fromBar = null } = {}) {
     sync();
     Session.stopListen();
     if (S.playing || S.mode !== "song" || !take.audio || !take.audio.chans) return;
-    Recorder.stopPreview();
-    Audio.init(); Audio.resume();
-    const bpb = beatsPerBar(S.song), spb = 60 / take.bpm, { rate } = take.audio;
-    const chans = fixed ? fixRun(take, sec, S.song, store.recTolMs, { fixed: true, leave }).chans : take.audio.chans;
-    const { beat: from, takeOffset } = listenFrom(take, S.song, fromBar), t0 = Audio.now() + 0.15;
-    const buf = Audio.ctx.createBuffer(chans.length, chans[0].length, rate);
-    chans.forEach((c, k) => buf.copyToChannel(c, k));
-    const src = Audio.ctx.createBufferSource();
-    src.buffer = buf; src.connect(Audio.master); src.start(t0, takeOffset);
-    const stopSong = Backing.playFrom(t0, from, take.bpm);
-    const q = [];
-    if (S.click) for (let b = Math.ceil(from - 1e-9); b < take.endBeat; b++) q.push({ time: t0 + (b - from) * spb, accent: b % bpb === 0 });
-    owner = S.song;
-    lv = { q, i: 0, src, stopSong, end: t0 + buf.duration - takeOffset, timer: setInterval(pump, 25) };
-    pump();
-    emit("recListen", { take, fixed });
+    const chans = raw ? take.audio.chans : Session.run(take, sec, { fixed, leave }).chans;
+    playBack(take, chans, take.audio.rate, fromBar, { take, fixed: !raw });
+  },
+
+  // A kept take as Send writes it, with the song and the click.
+  listenKept(kept) {
+    sync();
+    Session.stopListen();
+    if (S.playing || S.mode !== "song" || kept.songName !== S.song.name) return;
+    const span = { startBeat: kept.startBeat, endBeat: kept.sec.lastBar * kept.beats, bpm: kept.bpm };
+    playBack(span, keptAudio(kept, S.song).chans, kept.rate, null, { take: kept, fixed: kept.fixed });
   },
 
   stopListen() {
