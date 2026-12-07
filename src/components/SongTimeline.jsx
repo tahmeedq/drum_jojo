@@ -3,14 +3,15 @@ import { S, emit } from "../engine/state.js";
 import { setSongPart, setSongLoop, songLoopRange } from "../engine/core/scheduler.js";
 import { useBus, useRenderOn } from "../hooks/useBus.js";
 import { useKept } from "../hooks/useKept.js";
-import { barOfPart } from "../engine/rec/sections.js";
+import { barOfPart, sectionsOf } from "../engine/rec/sections.js";
+import { Session } from "../engine/rec/session.js";
 
 // Section name = label before " · " (e.g. "Verse 1 · 12" → "Verse 1"); bars without a
 // section (e.g. "Stop 26") stand alone.
 const sectionOf = (label) => (label.includes(" · ") ? label.split(" · ")[0] : label);
 
 export default function SongTimeline() {
-  useRenderOn(["view", "songLoop"]);
+  useRenderOn(["view", "songLoop", "recTake", "recSession"]);
   const [now, setNow] = useState(0);
   const anchor = useRef(null);            // first shift-clicked part while picking a range
   const kept = useKept().list;
@@ -45,6 +46,9 @@ export default function SongTimeline() {
     setSongLoop({ start: a, end: b });
   };
 
+  // Sections with a take from this visit: they live in memory until kept.
+  const recorded = sectionsOf(S.song).filter((s) => Session.takesFor(s).length);
+
   const loopBars = loop ? parts.slice(loop.start, loop.end + 1).reduce((n, p) => n + (p.bars || 1), 0) : 0;
 
   return (
@@ -72,12 +76,15 @@ export default function SongTimeline() {
             (anchor.current === i ? " loopanchor" : "");
           // By bar, not part index: kept takes outlive edits to the part list.
           const bar = barOfPart(S.song, i), isKept = kept.some((k) => bar >= k.sec.firstBar && bar <= k.sec.lastBar);
+          const isRec = !isKept && recorded.some((s) => i >= s.start && i <= s.end);
           return (
-            <button key={i} className={cls + (isKept ? " kept" : "")} onClick={(e) => pick(i, e)}
+            <button key={i} className={cls + (isKept ? " kept" : isRec ? " recorded" : "")} onClick={(e) => pick(i, e)}
+              aria-label={isKept ? `${p.label}, kept` : isRec ? `${p.label}, recorded, not kept` : undefined}
               title={`${p.label} — click to preview, shift-click to set loop range`}>
               <b>{p.label}</b>
               <small>{p.bars} bar{p.bars > 1 ? "s" : ""}</small>
               {isKept && <small className="chip-kept">✓ take kept</small>}
+              {isRec && <small className="chip-recorded">● recorded, not kept</small>}
             </button>
           );
         })}

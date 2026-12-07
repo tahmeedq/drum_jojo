@@ -42,11 +42,17 @@ export default function TimingView({ take, sec, song, analysis, onToggle, onList
 
   const bars = [];
   for (let b = sec.firstBar; b <= sec.lastBar; b++) bars.push({ bar: b, sub: stepsOfBar(song, b).sub, hits: [] });
+  let before = 0, after = 0;
   for (const h of analysis.hits) {
     const beat = take.startBeat + (h.onsetSec + analysis.offsetSec) / spb;
     const bar = Math.floor(beat / bpb + 1e-9) + 1, row = bars[bar - sec.firstBar];
     if (row) row.hits.push({ ...h, pos: (beat - (bar - 1) * bpb) / bpb });
+    else if (bar < sec.firstBar) before++;
+    else after++;
   }
+  // A pickup just before the first bar line must not vanish without a word.
+  const count = (n, where) => `${n} hit${n === 1 ? "" : "s"} ${where} ${n === 1 ? "is" : "are"} not shown`;
+  const hidden = [before && count(before, "in the lead-in"), after && count(after, "after the section")].filter(Boolean);
 
   return (
     <div className="tv" style={{ "--lanes": lanes }}>
@@ -58,6 +64,7 @@ export default function TimingView({ take, sec, song, analysis, onToggle, onList
         <span className="retake">{GLYPH.retake} retake</span>
         <span className="asplayed">{GLYPH.asplayed} off the grid</span>
       </div>
+      {hidden.length > 0 && <div className="tv-hidden">{hidden.join("; ")}</div>}
       {voices.length > 0 && <div className="tv-voices">Rows top to bottom: {voices.map(voiceName).join(", ")}.{onToggle && " Click a late or early mark to leave it as played."}</div>}
       {bars.map(({ bar, sub, hits }) => {
         const timed = hits.filter((h) => h.missMs !== null && h.missMs !== undefined);

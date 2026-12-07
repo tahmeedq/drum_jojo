@@ -9,6 +9,7 @@ import { useBus, useForceRender, useRenderOn } from "../hooks/useBus.js";
 import { useKept } from "../hooks/useKept.js";
 import TakeList, { summaryLine } from "./TakeList.jsx";
 import TimingView from "./TimingView.jsx";
+import RecordSettings from "./RecordSettings.jsx";
 import "../styles/record.css";
 
 const DEFAULT = { fixed: true, leave: [] };
@@ -110,6 +111,8 @@ export default function RecordPanel() {
           ? <button className="rec-arm on" onClick={() => Session.stop()}>■ Stop</button>
           : <button className="rec-arm" onClick={record}>● Record</button>}
       </div>
+
+      <RecordSettings recording={Session.recording} onChange={render} />
 
       {Session.recording && <div className="recp-live" role="status">
         Recording {sec.name}{Recorder.state().live ? `: take ${Recorder.state().takes + 1}` : ""}

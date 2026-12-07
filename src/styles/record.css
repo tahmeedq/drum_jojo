@@ -39,6 +39,8 @@
 /* ---- timeline chips with a kept take ---- */
 .chip.kept{border-color:var(--good)}
 .chip .chip-kept{display:block;color:var(--good);font-weight:700}
+.chip.recorded{border-style:dashed;border-color:var(--warn)}
+.chip .chip-recorded{display:block;color:var(--warn);font-weight:700}
 
 /* ---- Record panel ---- */
 .recp{margin-top:16px;padding:12px 14px;border:1px solid var(--line);border-radius:var(--r);background:var(--panel)}
@@ -76,3 +78,12 @@ button.tv-dot:focus-visible{outline:2px solid var(--txt);outline-offset:1px}
 .tv .retake{--c:var(--bad)} .tv .asplayed{--c:var(--violet)}
 .tv-dot,.tv-legend span{color:var(--c,var(--muted))}
 .tv .left{color:var(--muted)}
+
+/* ---- Record settings ---- */
+.recp-set{margin:6px 0 10px;font-size:12.5px;color:var(--muted)}
+.recp-set summary{cursor:pointer;width:max-content}
+.recp-set-row{display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap;margin-top:8px}
+.recp-set-row label{display:inline-flex;align-items:center;gap:8px;color:var(--txt)}
+.recp-set-row select{background:var(--panel2);border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:4px 8px;font-size:12.5px}
+.recp-set-row input[type=range]{width:120px}
+.tv-hidden{font-size:11.5px;color:var(--warn)}
