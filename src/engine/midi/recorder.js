@@ -17,9 +17,13 @@
    new take instead of trailing the old one.
 
    Kit audio: with an audio input open (AudioIn), each take also
-   keeps the input's sound from its first bar line to its end (plus
-   a ring-out after a stop). The input's round-trip delay is found
-   per take by lining audio onsets up with the MIDI hits.
+   keeps the input's sound from its first bar line to its end plus
+   a ring-out tail of up to a bar, cut short by the next pass's
+   first hit (tailFrom marks where the tail starts). The coach
+   panel's listen-back and WAV keep their own span: to the take's
+   end after a loop pass, plus 1 s after a stop. The input's
+   round-trip delay is found per take by lining audio onsets up
+   with the MIDI hits.
    ============================================================ */
 import { S, emit, on } from "../state.js";
 import { store } from "../core/store.js";
@@ -41,8 +45,13 @@ let pv = null;                   // listen-back: {take, q:[{time,id,vel}], i, en
 const cap = [];                  // captured input audio [{t0, rate, chans}], trimmed to what takes still need
 const pending = [];              // kept takes waiting for their audio (ring-out + input delay)
 let audioLag = null;             // last measured input round trip, s
-const RING_OUT = 1;              // audio kept after a stop, s
-export const takes = [];         // {n, hits:[{note,vel,beat,t}], startBeat, endBeat, bpm, beats, name, audio}
+const RING_OUT = 1;              // coach panel audio kept after a stop, s
+const TAIL_GAP = 0.005, TAIL_FADE = 0.02;  // a cut tail ends this far before the next pass's first hit, fading out
+export const takes = [];         // {n, hits:[{note,vel,beat,t}], startBeat, endBeat, bpm, songBpm, beats, name, audio}
+
+// Where a take's ring-out tail ends: a bar after the take, or just before the next pass's first hit.
+export const tailEnd = (endTime, barSec, nextHit) =>
+  nextHit === null ? endTime + barSec : Math.max(endTime, Math.min(endTime + barSec, nextHit - TAIL_GAP));
 
 // Beats per bar — one pattern cycle, as the scheduler counts it (custom patterns can hold several bars).
 const beatsPerBar = () => (S.current && S.current._steps ? S.current._steps / S.current.sub / (S.current.bars || 1) : 4);
@@ -51,13 +60,13 @@ const itemName = () => (S.mode === "song" && S.song ? S.song.name : (S.current &
 // Start a take. With no time yet (count-in, or armed mid-play) the next grid step sets it.
 function begin(time = null, beat = null, tol = 0) {
   take = { n: 0, hits: [], seg, startTime: time, startBeat: beat, endBeat: beat, tol,
-           bpm: S.bpm, beats: beatsPerBar(), sub: (S.current && S.current.sub) || 4, name: itemName() };
+           bpm: S.bpm, songBpm: S.song && S.song.bpm, beats: beatsPerBar(), sub: (S.current && S.current.sub) || 4, name: itemName() };
 }
 function keep(t) {
   if (!t.hits.length && !AudioIn.on) return;
   t.n = takes.length + 1;
   takes.push(t);
-  if (AudioIn.on) { t.audio = "pending"; t.audioEnd = t.endTime + (t.stopped ? RING_OUT : 0); pending.push(t); }
+  if (AudioIn.on) { t.audio = "pending"; pending.push(t); } else delete t.next;
   emit("recTake", { takes: takes.length, last: t });
 }
 
@@ -96,22 +105,39 @@ function measureLag(t) {
   }
   return lag === null ? null : lag / 1000;
 }
-// Attach audio to takes whose span (plus input delay) has been captured. A take with no MIDI
-// hits and a near-silent input (a pass nobody played) is dropped.
+// The next pass's first hit, which cuts a take's tail short (the next pass is t.next; a take
+// live at a stop has none). Recomputed on every chunk: once the capture is past the tail, any
+// hit that could cut it has already come in.
+const nextHit = (t) => (t.next && t.next.hits.length ? Math.min(...t.next.hits.map((h) => h.t)) : null);
+// Attach audio to takes whose span and tail (plus input delay) have been captured. A take with
+// no MIDI hits and a near-silent coach span (a pass nobody played) is dropped.
 function settleAudio(force = false) {
   const end = capEnd();
   for (const t of pending.slice()) {
-    if (!force && end < t.audioEnd + 0.25) continue;
+    const hit = nextHit(t), bar = t.beats * 60 / t.bpm;
+    t.audioEnd = tailEnd(t.endTime, bar, hit);
+    const coachEnd = t.endTime + (t.stopped ? RING_OUT : 0), last = Math.max(t.audioEnd, coachEnd);
+    if (!force && end < last + 0.25) continue;
     pending.splice(pending.indexOf(t), 1);
+    delete t.next;
     if (!cap.length) { t.audio = null; continue; }
     const L = measureLag(t);
     if (L !== null) audioLag = L;
     const lag = L ?? audioLag ?? (Audio.ctx.baseLatency || 0) + (Audio.ctx.outputLatency || 0) + 0.01;
-    const a = sliceAudio(t.startTime + lag, t.audioEnd + lag);
+    // One slice from the same start serves both spans; sliceAudio sizes each the way it always
+    // has, so the coach span is sample for sample what it was before tails.
+    const a = sliceAudio(t.startTime + lag, last + lag), n = (b) => Math.max(0, Math.round((b + lag - (t.startTime + lag)) * a.rate));
+    const nCoach = n(coachEnd), nTail = n(t.audioEnd), tailFrom = n(t.endTime);
+    const coach = a.chans.map((c) => c.subarray(0, nCoach));
     let peak = 0;
-    for (const ch of a.chans) for (let i = 0; i < ch.length; i++) { const v = ch[i] < 0 ? -ch[i] : ch[i]; if (v > peak) peak = v; }
-    if (!t.hits.length && peak < 0.01) { takes.splice(takes.indexOf(t), 1); takes.forEach((x, i) => (x.n = i + 1)); }
-    else t.audio = { ...a, lag, peak };
+    for (const ch of coach) for (let i = 0; i < ch.length; i++) { const v = ch[i] < 0 ? -ch[i] : ch[i]; if (v > peak) peak = v; }
+    if (!t.hits.length && peak < 0.01) { takes.splice(takes.indexOf(t), 1); takes.forEach((x, i) => (x.n = i + 1)); emit("recTake", { takes: takes.length }); continue; }
+    // A tail cut by the next pass fades out. When the coach span runs over that fade (a pass
+    // closing at a stop keeps 1 s), the tail gets its own copy so the coach audio stays as played.
+    const cut = hit !== null && hit - TAIL_GAP < t.endTime + bar, fade = cut ? Math.min(nTail - tailFrom, Math.round(TAIL_FADE * a.rate)) : 0;
+    const chans = a.chans.map((c) => (fade && nCoach > nTail - fade ? c.slice(0, nTail) : c.subarray(0, nTail)));
+    for (const ch of chans) for (let i = 0; i < fade; i++) ch[nTail - 1 - i] *= i / fade;
+    t.audio = { rate: a.rate, chans, tailFrom, coach, lag, peak };
     emit("recTake", { takes: takes.length });
   }
   // Drop audio no open take can still need.
@@ -164,6 +190,7 @@ on("gridStep", (g) => {
     if (closing) keep(closing);
     closing = take; closing.endTime = g.time;
     begin(g.time, g.beat, g.stepSec / 2);
+    closing.next = take;
     emit("recState", Recorder.state());
   }
   take.endBeat = g.beat + g.stepBeats;
@@ -219,8 +246,8 @@ export const Recorder = {
     const t0 = Audio.now() + 0.15, at = (beat) => t0 + (beat - t.startBeat) * 60 / t.bpm;
     const q = [];
     let src = null, end = at(t.endBeat) + 0.3;
-    if (t.audio && t.audio.chans) {
-      const { rate, chans } = t.audio, buf = Audio.ctx.createBuffer(chans.length, chans[0].length, rate);
+    if (t.audio && t.audio.chans) {         // the coach span: no tail after a loop pass
+      const { rate, coach: chans } = t.audio, buf = Audio.ctx.createBuffer(chans.length, chans[0].length, rate);
       chans.forEach((ch, k) => buf.copyToChannel(ch, k));
       src = Audio.ctx.createBufferSource(); src.buffer = buf; src.connect(Audio.master); src.start(t0);
       end = Math.max(end, t0 + buf.duration);
@@ -248,7 +275,7 @@ export const Recorder = {
   downloadWav(t) {
     if (!t.audio || !t.audio.chans) return;
     const [a, b] = this.barsOf(t);
-    save(wavBytes(t.audio.chans, t.audio.rate), "audio/wav",
+    save(wavBytes(t.audio.coach, t.audio.rate), "audio/wav",
       `${(t.name || itemName()).replace(/[^\w]+/g, "-")}-take${t.n}-bars${a}-${b}.wav`);
   },
 
