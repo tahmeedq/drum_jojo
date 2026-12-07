@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { backingOffsetSec, isJump } from "../../src/engine/audio/backing.js";
+import { backingOffsetSec, isJump, startPoint } from "../../src/engine/audio/backing.js";
 
 describe("backing offset", () => {
   it("is the song beat in seconds at the song's own tempo", () => {
@@ -34,5 +34,18 @@ describe("jump detection", () => {
   });
   it("is true when the song wraps to bar 1", () => {
     expect(isJump(step(63.75, 0.25), step(0, 0.25))).toBe(true);
+  });
+});
+
+describe("backing start point", () => {
+  it("starts a swung odd step on the straight grid, not the swung note time", () => {
+    // 75 bpm, 16ths: step 1 of bar 1 is beat 0.25; swing delays its notes by 40 ms.
+    const g = { time: 1.04, gridTime: 1, beat: 0.25, stepBeats: 0.25 };
+    const p = startPoint(g, 75, 0);
+    expect(p.when).toBe(1);
+    expect(p.offset).toBeCloseTo(0.2, 9);
+  });
+  it("applies the per-song offset", () => {
+    expect(startPoint({ time: 2, gridTime: 2, beat: 8, stepBeats: 0.25 }, 75, -50).offset).toBeCloseTo(6.35, 9);
   });
 });

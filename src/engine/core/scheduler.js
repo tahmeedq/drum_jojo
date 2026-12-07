@@ -10,7 +10,7 @@
      "rep"         {rep,bars}        a full loop completed
      "trainerTarget"                 speed trainer reached target bpm
      "expectHit"   {id,time,step,v}  a scheduled note (for MIDI timing)
-     "gridStep"    {time,beat,…,rep} ctx time ↔ song beat (take recorder)
+     "gridStep"    {time,gridTime,beat,…,rep} ctx time ↔ song beat (take recorder, backing track)
    ============================================================ */
 import { Audio } from "../audio/engine.js";
 import { trigger, loadSamples, isSamplesReady } from "../audio/voices.js";
@@ -72,9 +72,10 @@ function scheduleStep(step, time) {
   const p = S.current;
   const sw = swingOffset(step);
   const at = time + sw;
-  // Grid reference for the take recorder: ctx time ↔ song beat.
+  // Grid reference for the take recorder: ctx time ↔ song beat. `time` is
+  // swung like the notes; `gridTime` is the straight step time (backing track).
   const stepBeats = 1 / p.sub;                       // sub = steps per beat
-  emit("gridStep", { time: at, beat: barBeat() + step * stepBeats, stepBeats, stepSec: stepDur(), rep: S.repCount });
+  emit("gridStep", { time: at, gridTime: time, beat: barBeat() + step * stepBeats, stepBeats, stepSec: stepDur(), rep: S.repCount });
   const clickEvery = S.clickRes === "all" ? 1 : p.sub;
   if (S.click && step % clickEvery === 0) trigger("click", time, step === 0);
 

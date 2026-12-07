@@ -12,12 +12,15 @@ import { putBacking, getBacking, deleteBacking } from "../rec/db.js";
 export const backingOffsetSec = (beat, bpm, offsetMs) => beat * 60 / bpm + offsetMs / 1000;
 // Beats are sums of 1/sub fractions, so allow for float drift (triplets).
 export const isJump = (prev, g) => Math.abs(g.beat - (prev.beat + prev.stepBeats)) > 1e-6;
+// Start on the straight grid: a swung step's `time` is late, its beat is not.
+export const startPoint = (g, bpm, offsetMs) => ({ when: g.gridTime, offset: backingOffsetSec(g.beat, bpm, offsetMs) });
 
 const OFF_TEMPO = "Song audio only plays at the song's own tempo";
 
 let song = null, fileName = null, offsetMs = 0;
 let data = null;           // { rate, chans } as stored, until the first play builds `buf`
 let buf = null, src = null, last = null, muteReason = null, loadSeq = 0;
+let srcAt = null;          // { bpm, offsetMs } the running source was started with
 
 const loaded = () => !!(buf || data);
 const state = () => ({ loaded: loaded(), fileName, muteReason });
@@ -48,19 +51,24 @@ function stopSrc(when) {
 
 function start(g) {
   const b = buffer();
-  const off = backingOffsetSec(g.beat, S.song.bpm, offsetMs);
-  stopSrc(g.time);                       // the old pass keeps sounding up to the new one
-  if (off < 0 || off >= b.duration) return;
+  const { when, offset } = startPoint(g, S.song.bpm, offsetMs);
+  stopSrc(when);                         // the old source keeps sounding up to the new one
+  if (offset < 0 || offset >= b.duration) return;
   src = Audio.ctx.createBufferSource();
   src.buffer = b;
   src.connect(Audio.backingGain);
-  src.start(g.time, off);
+  src.start(when, offset);
+  srcAt = { bpm: S.song.bpm, offsetMs };
 }
+
+// A tempo or offset change restarts on the next step, so the steps already
+// scheduled at the old values keep their audio.
+const stale = () => srcAt.bpm !== S.song.bpm || srcAt.offsetMs !== offsetMs;
 
 on("gridStep", (g) => {
   const prev = last; last = g;
   if (!playable()) { stopSrc(); return; }
-  if (!src || !prev || isJump(prev, g)) start(g);
+  if (!src || !prev || isJump(prev, g) || stale()) start(g);
 });
 on("transport", () => { stopSrc(); last = null; refresh(); });
 on("bpm", () => { if (refresh()) stopSrc(); });
@@ -84,7 +92,9 @@ export const Backing = {
     if (songName === song) return;
     const seq = ++loadSeq;
     reset({ ...EMPTY, song: songName });
-    const rec = await getBacking(songName);
+    let rec;
+    try { rec = await getBacking(songName); }
+    catch (e) { if (seq === loadSeq) song = null; throw e; }   // so the same song can be retried
     if (seq !== loadSeq || !rec) return;   // another song was opened meanwhile
     reset({ song: songName, fileName: rec.fileName, offsetMs: rec.offsetMs || 0,
             data: { rate: rec.rate, chans: rec.chans }, buf: null });
@@ -110,12 +120,12 @@ export const Backing = {
   // Rewrites the whole stored record (the audio included): call on commit, not per keystroke.
   async setOffset(ms) {
     if (!loaded() || ms === offsetMs) return;
-    offsetMs = ms;
-    stopSrc();                           // the next step restarts at the new offset
     const rec = buf
       ? { rate: buf.sampleRate, chans: Array.from({ length: buf.numberOfChannels }, (_, c) => buf.getChannelData(c)) }
       : data;
-    await putBacking(song, { fileName, ...rec, offsetMs });
+    const seq = loadSeq;
+    await putBacking(song, { fileName, ...rec, offsetMs: ms });   // throws with plain words; nothing changed
+    if (seq === loadSeq) offsetMs = ms;  // the next step restarts at the new offset
     emit("backing", state());
   },
 

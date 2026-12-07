@@ -3,15 +3,10 @@
    compressor. Also exposes a performance.now()→AudioContext
    time converter used by the MIDI timing engine.
    ============================================================ */
-import { store } from "../core/store.js";
-
-// The click bypasses master, so master volume is applied to it here.
-// It gets extra headroom (×1.6) because its synth peak is low.
-const clickLevel = (click, vol) => click / 100 * 1.6 * vol / 100;
-
 export const Audio = {
   ctx: null, master: null, bus: null, conv: null, revGain: null, comp: null,
   kitGain: null, clickGain: null, monitorGain: null, backingGain: null,
+  clickPct: 90,
 
   init() {
     if (this.ctx) return;
@@ -46,9 +41,9 @@ export const Audio = {
     const kitGain = this.kitGain = ctx.createGain(); kitGain.gain.value = 0.85;
     const monitorGain = this.monitorGain = ctx.createGain(); monitorGain.gain.value = 0.8;
     kitGain.connect(bus); monitorGain.connect(bus);
-    const clickGain = this.clickGain = ctx.createGain(); clickGain.gain.value = clickLevel(store.volClick, store.vol);
+    const clickGain = this.clickGain = ctx.createGain(); this.applyClick();
     clickGain.connect(ctx.destination);
-    const backingGain = this.backingGain = ctx.createGain(); backingGain.gain.value = store.volBacking / 100;
+    const backingGain = this.backingGain = ctx.createGain(); backingGain.gain.value = 0.8;
     backingGain.connect(master);
   },
 
@@ -66,13 +61,18 @@ export const Audio = {
   now() { return this.ctx ? this.ctx.currentTime : 0; },
   setVolume(v) {
     if (this.master) this.master.gain.value = v / 100 * 1.05;
-    if (this.clickGain) this.clickGain.gain.value = clickLevel(store.volClick, v);
+    this.applyClick();
+  },
+  // The click bypasses master, so master's gain is applied to it here. It gets
+  // extra headroom (×1.6) because its synth peak is low.
+  applyClick() {
+    if (this.clickGain) this.clickGain.gain.value = this.clickPct / 100 * 1.6 * this.master.gain.value;
   },
   setReverb(v) { if (this.revGain) this.revGain.gain.value = v; },
 
   // Per-source volumes (0..100; the click up to 200).
   setKitVolume(v)     { if (this.kitGain)     this.kitGain.gain.value     = v / 100; },
-  setClickVolume(v)   { if (this.clickGain)   this.clickGain.gain.value   = clickLevel(v, store.vol); },
+  setClickVolume(v)   { this.clickPct = v; this.applyClick(); },
   setMonitorVolume(v) { if (this.monitorGain) this.monitorGain.gain.value = v / 100; },
 
   /* Convert a DOMHighResTimeStamp (performance.now ms) to AudioContext

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { S } from "../engine/state.js";
 import { Audio } from "../engine/audio/engine.js";
 import { Backing } from "../engine/audio/backing.js";
@@ -124,11 +124,6 @@ export default function Transport() {
 
         <div className="tp-sep" />
 
-        {S.mode === "song" && S.song && <>
-          <SongAudio onClickRaised={rerender} />
-          <div className="tp-sep" />
-        </>}
-
         <div className="ctl mixer-ctl">
           <span className="tp-label">Mix</span>
           <div className="mixer">
@@ -148,77 +143,16 @@ export default function Transport() {
   );
 }
 
-// Reads the store on every render so a value set elsewhere (the 120% click
-// default for song audio) shows up.
 function MixSlider({ lbl, k, apply, max = 100 }) {
-  const rerender = useForceRender();
-  const v = store[k];
+  const [v, setV] = useState(store[k]);
+  useBus("mix", () => setV(store[k]));   // set elsewhere (the 120% click for song audio)
   return (
     <div className="mixrow">
       <span className="mixlbl">{lbl}</span>
       <input type="range" min="0" max={max} value={v}
-        onChange={(e) => { const n = +e.target.value; store[k] = n; apply(n); saveStore(); rerender(); }} />
+        onChange={(e) => { const n = +e.target.value; setV(n); store[k] = n; apply(n); saveStore(); }} />
       <span className="mixval">{v}</span>
     </div>
-  );
-}
-
-// The real song under song mode, from a file on this computer.
-function SongAudio({ onClickRaised }) {
-  useRenderOn(["backing"]);
-  const name = S.song.name;
-  const [err, setErr] = useState("");
-  const [busy, setBusy] = useState(false);
-  const fileRef = useRef(null);
-
-  useEffect(() => { setErr(""); Backing.load(name).catch((e) => setErr(e.message)); }, [name]);
-
-  const run = (p) => {
-    setErr(""); setBusy(true);
-    p.catch((e) => setErr(e.message)).finally(() => setBusy(false));
-  };
-  const pick = (e) => {
-    const f = e.target.files[0];
-    e.target.value = "";                 // picking the same file again still fires
-    if (!f) return;
-    run(Backing.setFile(name, f).then(() => {
-      // The click has to sit on top of a full song: 120% unless already louder.
-      if (store.volClick < 120) { store.volClick = 120; Audio.setClickVolume(120); saveStore(); onClickRaised(); }
-    }));
-  };
-  const note = err || Backing.muteReason;
-
-  return (
-    <div className="tp-group">
-      <span className="tp-label">Song audio</span>
-      <input ref={fileRef} type="file" accept="audio/*" hidden onChange={pick} />
-      <button className="mini" disabled={busy} onClick={() => fileRef.current.click()}>
-        {Backing.loaded ? "Change file" : "Choose file"}
-      </button>
-      {Backing.loaded && <>
-        <span className="mixval" title={Backing.fileName}>{Backing.fileName}</span>
-        <button className="mini" disabled={busy} onClick={() => run(Backing.remove(name))}>Remove</button>
-        <OffsetField key={name + "|" + Backing.offsetMs} onCommit={(ms) => run(Backing.setOffset(ms))} />
-        <MixSlider lbl="Song" k="volBacking" apply={(v) => Backing.setVolume(v)} />
-      </>}
-      {note && <span className="swingval">{note}</span>}
-    </div>
-  );
-}
-
-// Saving the offset rewrites the stored audio, so commit on blur / Enter, not per keystroke.
-function OffsetField({ onCommit }) {
-  const [v, setV] = useState(String(Backing.offsetMs));
-  const commit = () => {
-    const n = v.trim() === "" ? NaN : Math.round(+v);
-    if (Number.isFinite(n)) onCommit(n); else setV(String(Backing.offsetMs));
-  };
-  return (
-    <label className="bpmrow" title="How far into the file bar 1 starts, in ms (negative if the file starts after bar 1)">
-      <span className="tp-label">Offset ms</span>
-      <input type="number" step="1" value={v} onChange={(e) => setV(e.target.value)}
-        onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
-    </label>
   );
 }
 
