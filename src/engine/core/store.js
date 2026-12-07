@@ -19,6 +19,7 @@ export const store = {
   best: {},            // itemKey -> { acc, meanMs, spread, dynAcc, bpm, date }
   custom: [],          // user-created patterns
   customSongs: [],     // user-built arrangements (sections + bar counts)
+  written: {},         // songName -> partIndex -> { sub, tracks }: bars written from a kept take
   stats: {
     totalSeconds: 0,   // lifetime practice time
     streak: 0,         // consecutive days practiced
@@ -36,6 +37,7 @@ export function loadStore() {
     store.best = saved.best || {};
     store.custom = saved.custom || [];
     store.customSongs = saved.customSongs || [];
+    store.written = saved.written || {};
   } catch (e) {}
 }
 

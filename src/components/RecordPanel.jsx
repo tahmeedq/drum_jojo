@@ -45,6 +45,7 @@ export default function RecordPanel() {
   const [err, setErr] = useState("");
   const [confirm, setConfirm] = useState(false);   // Keep would replace kept takes: asking
   const [removing, setRemoving] = useState(null);  // key of the kept take whose removal is being asked
+  const [writing, setWriting] = useState(null);    // key of the kept take whose "written part" is being asked
   const [busy, setBusy] = useState(false);
   const opts = useRef(new WeakMap());             // take -> { fixed, leave }: per take, default fix on
   const want = useRef([]);                        // takes to measure once idle, selected first
@@ -185,6 +186,20 @@ export default function RecordPanel() {
                   <button className="mini" onClick={() => setRemoving(null)}>No</button>
                 </span>
               : <Act why={recWhy} onClick={() => setRemoving(k.key)}>Remove kept take</Act>}
+            {writing === k.key
+              ? <span className="rec-confirm">
+                  <span>Replace the written part for bars {bars(k.sec)} with what you played?</span>
+                  <Act why={Session.canWrite(k.sec).reason || ""} onClick={() => {
+                    try { Session.writePart(k); setErr(""); } catch (e) { setErr(e.message); }
+                    setWriting(null);
+                  }}>Yes</Act>
+                  <button className="mini" onClick={() => setWriting(null)}>No</button>
+                </span>
+              : <Act why={Session.canWrite(k.sec).reason || ""} onClick={() => setWriting(k.key)}>Use as the written part</Act>}
+            {Session.writtenBars(k.sec).length > 0 && writing !== k.key &&
+              <Act why={Session.canWrite(k.sec).reason || ""} onClick={() => {
+                try { Session.unwrite(k.sec); setErr(""); } catch (e) { setErr(e.message); }
+              }}>Put the original part back</Act>}
           </span>
         </div>
       ))}

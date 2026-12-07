@@ -9,8 +9,8 @@
            "recAnalysis" {take} (a warmed take's timing is ready).
    ============================================================ */
 import { S, emit, on } from "../state.js";
-import { store } from "../core/store.js";
-import { play, stop, setSongLoop } from "../core/scheduler.js";
+import { store, saveStore } from "../core/store.js";
+import { play, stop, setSongLoop, setSongPart } from "../core/scheduler.js";
 import { Recorder, takes, tailEnd } from "../midi/recorder.js";
 import { Audio } from "../audio/engine.js";
 import { wavBytes } from "../audio/input.js";
@@ -21,6 +21,7 @@ import { fixTake } from "./fix.js";
 import { sectionAudio, songAudio, sectionFileName, songFileName } from "./exporter.js";
 import { barOfPart, beatsPerBar, sectionKey } from "./sections.js";
 import { listKept, replaceKept, deleteKept } from "./db.js";
+import { barsFromHits, canWrite, applyWritten, clearWritten, writtenIn } from "./written.js";
 
 const HALF16 = 1 / 8;      // beats: how far a take's ends may miss a bar line
 const MAX_LEAD = 2;        // bars of lead-in a kept take holds at most
@@ -202,6 +203,7 @@ let owner = null;         // the song Session.section belongs to
 let lv = null;            // listen-back: { q, i, end, src, stopSong, timer }
 const cache = new WeakMap();  // take -> { key, run }: the fixRun its labels, Listen and Keep share
 const keptTakes = new WeakSet();
+let writtenRev = 0;       // bumps when the written part changes: measured takes are stale
 let queue = [], ticking = false;  // takes waiting to be measured, one per idle slice
 
 function download(chans, rate, name) {
@@ -236,7 +238,7 @@ function sync() {
 on("view", sync);
 
 const keyOf = (sec, { fixed = true, leave = [] } = {}) =>
-  `${store.recTolMs}|${sec ? sectionKey(S.song.name, sec) : ""}|${fixed}|${[...leave].sort((x, y) => x - y)}`;
+  `${writtenRev}|${store.recTolMs}|${sec ? sectionKey(S.song.name, sec) : ""}|${fixed}|${[...leave].sort((x, y) => x - y)}`;
 const cached = (take, sec, opts) => { const c = cache.get(take); return c && c.key === keyOf(sec, opts) ? c.run : null; };
 
 // Measuring a take is heavy (~200 ms for a long stereo one), and the
@@ -375,6 +377,39 @@ export const Session = {
   async removeKept(kept) {
     await deleteKept(kept.key);
     emit("keptChanged", { songName: kept.songName });
+  },
+
+  // The kept take's pad hits become the written part of its bars (the
+  // sound is not read for which drum, only for when). Undone by unwrite.
+  canWrite(sec) {
+    if (rec) return { ok: false, reason: "Stop recording first" };
+    if (S.playing) return { ok: false, reason: "Stop the song first" };
+    return canWrite(S.mode === "song" ? S.song : null, sec);
+  },
+  writtenBars(sec) { return S.mode === "song" && S.song ? writtenIn(S.song, store.written, sec) : []; },
+  writePart(kept) {
+    sync();
+    const song = S.song, ok = Session.canWrite(kept.sec);
+    if (!song || kept.songName !== song.name) throw new Error("This take belongs to another song");
+    if (!ok.ok) throw new Error(ok.reason);
+    const take = { startBeat: kept.startBeat, bpm: kept.bpm, hits: kept.hits, audio: { rate: kept.rate, chans: kept.chans } };
+    const a = analyze(take, song, { tolMs: kept.tolMs });
+    const bars = barsFromHits(a.hits, kept.hits.map((h) => h.vel), { ...take, beats: kept.beats, offsetSec: a.offsetSec }, kept.sec);
+    const mine = (store.written[song.name] ||= {});
+    bars.forEach((bar, k) => { mine[kept.sec.start + k] = bar; });
+    applyWritten(song, store.written);
+    Session.rewritten();
+  },
+  unwrite(sec) {
+    const ok = Session.canWrite(sec);
+    if (!ok.ok) throw new Error(ok.reason);
+    clearWritten(S.song, store.written, Session.writtenBars(sec));
+    Session.rewritten();
+  },
+  rewritten() {
+    saveStore(); writtenRev++;
+    setSongPart(S.songIdx);
+    emit("view", { sec: S.sec, key: S.itemKey });
   },
 
   async send(kept) {

@@ -9,6 +9,7 @@ import { prep, blankPattern, fromSaved } from "./core/patterns.js";
 import { stop, setBpm, setSongPart } from "./core/scheduler.js";
 import { store, saveStore } from "./core/store.js";
 import { loadKit } from "./audio/voices.js";
+import { applyWritten } from "./rec/written.js";
 
 const view = () => emit("view", { sec: S.sec, key: S.itemKey });
 
@@ -42,6 +43,7 @@ export function selectLesson(li, ii) {
   S.activeLesson = { l: li, i: ii }; S.editMode = false; S.editSong = false;
   if (les.song) {
     S.mode = "song"; S.song = findSong(les.song); S.songIdx = 0; S.barsPlayed = 0;
+    applyWritten(S.song, store.written);
     setSongPart(0);
   } else {
     S.mode = "pattern";
@@ -56,6 +58,7 @@ export function selectLesson(li, ii) {
 export function selectSong(s) {
   stop(); S.mode = "song"; S.song = s; S.songIdx = 0; S.barsPlayed = 0;
   S.activeLesson = null; S.editMode = false; S.editSong = false;
+  applyWritten(s, store.written);
   setSongPart(0); setBpm(s.bpm);
   S.itemKey = `song:${s.name}`;
   view();
