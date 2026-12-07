@@ -26,6 +26,27 @@ const shiftOf = (res, h, rate, moved = true) => {
 };
 const peak = (chans) => chans.reduce((p, c) => c.reduce((q, v) => Math.max(q, Math.abs(v)), p), 0);
 
+// The 70 ms after every attack (up to the next group's 5 ms lead-in) is the
+// recorded audio at the hit's output place: slid, or moved with its group.
+// `endFade`: the last 20 ms fade out because audio was pushed off the end.
+function headsKept(audio, out, { offsetSec, hits }, rate, { endFade = false } = {}) {
+  const smp = (s) => Math.round(s * rate), n = out.chans[0].length - (endFade ? smp(0.02) : 0);
+  const shift = (h) => (h.status === "fix" && !out.held.includes(h.i)
+    ? smp(h.targetSec - h.onsetSec + out.offsetUsedSec - offsetSec) : smp(out.offsetUsedSec));
+  const cuts = new Map();
+  for (const h of hits) {
+    const c = smp(h.onsetSec) + shift(h) - smp(0.005);
+    cuts.set(h.group, Math.min(cuts.get(h.group) ?? Infinity, c));
+  }
+  for (const h of hits) {
+    const at = smp(h.onsetSec) + shift(h);
+    const next = Math.min(n, ...[...cuts].filter(([g, c]) => g !== h.group && c > at).map(([, c]) => c));
+    const end = Math.min(at + smp(0.07), next);
+    expect(out.exact.slice(at, end).every((v) => v === 1)).toBe(true);
+    out.chans.forEach((c, ch) => expect(c.slice(at, end)).toEqual(audio.chans[ch].slice(smp(h.onsetSec), smp(h.onsetSec) + end - at)));
+  }
+}
+
 for (const rate of [48000, 44100]) {
   for (const nch of [1, 2]) {
     describe(`fixTake at ${rate} Hz, ${nch} channel${nch > 1 ? "s" : ""}`, () => {
@@ -78,6 +99,8 @@ for (const rate of [48000, 44100]) {
         });
         expect(Math.abs(20 * Math.log10(peak(out.chans) / peak(t.audio.chans)))).toBeLessThan(0.1);
         expect(out.exact.some((v) => v === 0)).toBe(true);
+        expect(out.held).toEqual([]);
+        headsKept(t.audio, out, res, rate);
         return { t, res, out, k };
       };
 
@@ -153,29 +176,135 @@ for (const rate of [48000, 44100]) {
           const at = Math.round(h.onsetSec * rate) + by;
           expect(out.chans[0].slice(at, at + Math.round(0.02 * rate))).toEqual(attackAt(t.audio.chans[0], rate, h.onsetSec));
         }
+        headsKept(t.audio, out, res, rate);
       });
     });
   }
 
-  describe(`moves that cannot be made cleanly at ${rate} Hz`, () => {
-    // Two bursts 55 ms apart: too little decay to stretch, too little room to shrink.
-    const two = makeTake({ rate, bpm: 60, bars: 1, hits: [{ beat: 0.5 }, { beat: 0.555, seed: 2 }] });
-    const plan = (moveSec) => ({
-      offsetSec: 0,
-      hits: [
-        { i: 0, group: 0, lead: true, onsetSec: 0.5, status: "ok", targetSec: 0.5 },
-        { i: 1, group: 1, lead: true, onsetSec: 0.555, status: "fix", targetSec: 0.555 + moveSec },
-      ],
-    });
+  describe(`hand-built analyses at ${rate} Hz`, () => {
+    const ms = (v) => Math.round((v / 1000) * rate);
+    // Bursts at t seconds; the analysis says what each one is and how far it moves.
+    const hand = (spec, { offsetSec = 0, lenSec } = {}) => {
+      const t = makeTake({ rate, bpm: 60, bars: 1, hits: spec.map(({ t, seed = 1 }) => ({ beat: t, seed })) });
+      if (lenSec) t.audio.chans = t.audio.chans.map((c) => c.slice(0, Math.round(lenSec * rate)));
+      const hits = spec.map(({ t, group, lead = true, status = "ok", move = 0 }, i) => {
+        const onsetSec = Math.round(t * rate) / rate;
+        return { i, group: group ?? i, lead, status, onsetSec, targetSec: onsetSec + offsetSec + move };
+      });
+      return { audio: t.audio, analysis: { offsetSec, hits } };
+    };
 
-    for (const [why, moveSec] of [["lengthen", 0.02], ["shorten", -0.03]]) {
+    for (const [why, move] of [["lengthen", 0.02], ["shorten", -0.035]]) {
       it(`leaves a group as played rather than ${why} into an attack`, () => {
-        const out = fixTake(two.audio, plan(moveSec));
+        const { audio, analysis } = hand([{ t: 0.5 }, { t: 0.555, seed: 2, status: "fix", move }]);
+        const out = fixTake(audio, analysis);
         expect(out.moved).toBe(0);
         expect(out.held).toEqual([1]);
-        expect(out.chans[0]).toEqual(two.audio.chans[0]);
+        expect(out.chans[0]).toEqual(audio.chans[0]);
       });
     }
+
+    it("never stretches a moved hit's own decay within 70 ms of its attack", () => {
+      // Played 45 ms late with the next hit 80 ms after it: its own decay would
+      // have to lengthen, and 80 ms leaves nothing past the protected head.
+      const { audio, analysis } = hand([{ t: 0.5 }, { t: 0.8, seed: 2, status: "fix", move: -0.045 }, { t: 0.88, seed: 3 }]);
+      const out = fixTake(audio, analysis);
+      expect(out.held).toEqual([1]);
+      expect(out.moved).toBe(0);
+      headsKept(audio, out, analysis, rate);
+
+      const roomy = hand([{ t: 0.5 }, { t: 0.8, seed: 2, status: "fix", move: -0.045 }, { t: 0.95, seed: 3 }]);
+      const ok = fixTake(roomy.audio, roomy.analysis);
+      expect(ok).toMatchObject({ moved: 1, held: [] });
+      headsKept(roomy.audio, ok, roomy.analysis, rate);
+
+      // 25 ms of decay past the head is too little to stretch, even by 10 ms.
+      const thin = hand([{ t: 0.5 }, { t: 0.6, seed: 2, status: "fix", move: 0.01 }]);
+      expect(fixTake(thin.audio, thin.analysis)).toMatchObject({ moved: 0, held: [1] });
+    });
+
+    it("measures the protected head from a flam's last stroke", () => {
+      const flam = [{ t: 0.5, group: 0, lead: false }, { t: 0.53, group: 0, seed: 2 }];
+      const { audio, analysis } = hand([...flam, { t: 0.62, group: 1, seed: 3, status: "fix", move: 0.03 }]);
+      const out = fixTake(audio, analysis);
+      expect(out.held).toEqual([2]);
+      headsKept(audio, out, analysis, rate);
+    });
+
+    it("never more than doubles a decay", () => {
+      // 120 ms to the next cut leaves 45 ms of decay past the head: +40 ms
+      // fits in 90 ms, +50 ms would not.
+      for (const [move, moved] of [[0.04, 1], [0.05, 0]]) {
+        const { audio, analysis } = hand([{ t: 0.5 }, { t: 0.62, seed: 2, status: "fix", move }]);
+        const out = fixTake(audio, analysis);
+        expect(out.moved).toBe(moved);
+        expect(out.held).toEqual(moved ? [] : [1]);
+        headsKept(audio, out, analysis, rate);
+      }
+    });
+
+    it("leaves a whole group when any member is in leave", () => {
+      const flam = [{ t: 0.5, group: 0, lead: false, status: "fix", move: -0.03 }, { t: 0.53, group: 0, seed: 2, status: "fix", move: -0.03 }];
+      const { audio, analysis } = hand([{ t: 0.2, group: 1, seed: 3 }, ...flam]);
+      expect(fixTake(audio, analysis).moved).toBe(1);
+      const out = fixTake(audio, analysis, { leave: new Set([1]) });
+      expect(out).toMatchObject({ moved: 0, held: [] });
+      expect(out.chans[0]).toEqual(audio.chans[0]);
+    });
+
+    it("merges a group whose cut is under 20 ms after the one before", () => {
+      const { audio, analysis } = hand([{ t: 0.5 }, { t: 0.51, seed: 2, status: "fix", move: -0.02 }]);
+      const out = fixTake(audio, analysis);
+      expect(out).toMatchObject({ moved: 0, held: [1] });
+      expect(out.chans[0]).toEqual(audio.chans[0]);
+    });
+
+    it("clamps a slide that would push an attack off the start", () => {
+      const { audio, analysis } = hand([{ t: 0.01 }, { t: 0.5, seed: 2 }], { offsetSec: -0.03 });
+      const out = fixTake(audio, analysis);
+      expect(out.offsetUsedSec).toBeCloseTo(-ms(10) / rate, 9);
+      expect(out.chans[0].slice(0, ms(20))).toEqual(attackAt(audio.chans[0], rate, 0.01));
+      headsKept(audio, out, analysis, rate);
+    });
+
+    it("holds a move that would push an attack off the end", () => {
+      const { audio, analysis } = hand([{ t: 0.5 }, { t: 1.0, seed: 2, status: "fix", move: 0.01 }], { lenSec: 1.015 });
+      const out = fixTake(audio, analysis);
+      expect(out).toMatchObject({ moved: 0, held: [1] });
+      expect(out.chans[0]).toEqual(audio.chans[0]);
+    });
+
+    for (const [why, opts, move] of [["a slide", { offsetSec: 0.02 }, 0], ["a late move", {}, 0.02]]) {
+      it(`fades a decay that ${why} pushes off the end`, () => {
+        const { audio, analysis } = hand([{ t: 0.3 }, { t: 0.5, seed: 2, status: move ? "fix" : "ok", move }], { ...opts, lenSec: 0.6 });
+        const out = fixTake(audio, analysis);
+        expect(out.moved).toBe(move ? 1 : 0);
+        expect(out.offsetUsedSec).toBe(opts.offsetSec ?? 0);
+        const c = out.chans[0], n = c.length;
+        expect(Math.abs(audio.chans[0][n - 1])).toBeGreaterThan(0.01);
+        expect(Math.abs(c[n - 1])).toBe(0);
+        const top = (from, to) => c.slice(from, to).reduce((p, v) => Math.max(p, Math.abs(v)), 0);
+        expect(top(n - ms(2), n)).toBeLessThan(0.15 * top(n - ms(20), n - ms(18)));
+        expect(out.exact.slice(n - ms(20)).every((v) => v === 0)).toBe(true);
+        headsKept(audio, out, analysis, rate, { endFade: true });
+      });
+    }
+
+    it("crossfades a shortened decay into the next lead-in", () => {
+      const { audio, analysis } = hand([{ t: 0.5 }, { t: 0.7, seed: 2, status: "fix", move: -0.03 }, { t: 0.9, seed: 3 }]);
+      const out = fixTake(audio, analysis);
+      expect(out.moved).toBe(1);
+      headsKept(audio, out, analysis, rate);
+      // The 5 ms before the moved attack: the outgoing decay (which carries on
+      // from where it was cut) fades out as the moved hit's own lead-in fades in.
+      const a = audio.chans[0], c = out.chans[0], on = Math.round(0.7 * rate), xf = ms(5);
+      const to = on - ms(30) - xf, decayAt = on - ms(30) - xf;
+      for (let t = 0; t < xf; t++) {
+        const g = (t + 1) / (xf + 1);
+        expect(c[to + t]).toBeCloseTo(a[on - xf + t] * g + a[decayAt + t] * (1 - g), 6);
+        expect(out.exact[to + t]).toBe(0);
+      }
+    });
   });
 
   describe(`stereo at ${rate} Hz`, () => {
