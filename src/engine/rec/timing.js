@@ -103,7 +103,14 @@ export function analyze(take, song, { tolMs = 25, pinSec = null } = {}) {
 
   // Each group's grid target, judged on its anchor.
   const plan = groups.map((members, g) => {
-    const lead = members.reduce((a, b) => (b.vel > a.vel ? b : a));
+    // The anchor is the loudest stroke that sits on the group's grid line: a
+    // louder pickup between the lines must not drag its main stroke off grid.
+    const loudest = (list) => list.reduce((a, b) => (b.vel > a.vel ? b : a));
+    const onLine = members.filter((r) => {
+      const b = placed(r);
+      return Math.abs(b - nearest(b)) <= OFF_GRID / subAt(b);
+    });
+    const lead = loudest(onLine.length ? onLine : members);
     members.forEach((r) => Object.assign(r, { group: g, lead: r === lead }));
     const beat = placed(lead), sub = subAt(beat), grid = nearest(beat);
     let target = grid;

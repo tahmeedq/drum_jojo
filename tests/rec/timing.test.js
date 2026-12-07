@@ -83,6 +83,20 @@ describe("analyze", () => {
     expect(Math.abs(m.targetSec - 2.5 * SPB)).toBeLessThan(1e-9);
   });
 
+  it("judges a louder 32nd pickup on the grid stroke it leads into", () => {
+    // 16ths with a 32nd squeezed in before beat 3, played louder than beat 3.
+    const hits = [...run16(), { beat: 1.875, seed: 97 }].sort((a, b) => a.beat - b.beat);
+    const t = take(hits);
+    const pickup = hits.findIndex((h) => h.beat === 1.875), main = pickup + 1;
+    t.hits[main].vel = 70;
+    const res = analyze(t, song);
+    const p = res.hits[pickup], m = res.hits[main];
+    expect(p.group).toBe(m.group);
+    expect(m.lead).toBe(true);
+    expect([p.status, m.status]).toEqual(["ok", "ok"]);
+    expect(res.summary.asplayed).toBe(0);
+  });
+
   it("finds both attacks of a tight flam", () => {
     const t = take([...run16().filter((h) => h.beat !== 2.5), { beat: 2.5, seed: 98 }, { beat: 2.5, missMs: 12, seed: 99 }]);
     t.hits[15].vel = 60;
