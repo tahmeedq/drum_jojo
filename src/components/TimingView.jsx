@@ -38,7 +38,7 @@ function look(h, left) {
    buttons that toggle "leave as played" (plain marks when onToggle is null, as
    with Fix off nothing moves); the bar number plays from that bar. A take
    stopped part way shows the bars it reached. */
-export default function TimingView({ take, sec, song, analysis, onToggle, onListenFrom, onRedo, redoWhy }) {
+export default function TimingView({ take, sec, song, analysis, onToggle, onListenFrom, onRedo, redoWhy, legend = true, quiet = false }) {
   const bpb = beatsPerBar(song), spb = 60 / take.bpm;
   const lastBar = Math.min(sec.lastBar, Math.floor((take.endBeat - 1e-6) / bpb) + 1);
   const bars = [];
@@ -63,15 +63,15 @@ export default function TimingView({ take, sec, song, analysis, onToggle, onList
 
   return (
     <div className="tv" style={{ "--lanes": lanes }}>
-      <div className="tv-legend" aria-hidden="true">
+      {legend && <div className="tv-legend" aria-hidden="true">
         <span className="ok">{GLYPH.ok} on time</span>
         <span className="early">{GLYPH.early} early</span>
         <span className="late">{GLYPH.late} late</span>
         <span className="left">{GLYPH.earlyleft}{GLYPH.lateleft} left as played</span>
         <span className="retake">{GLYPH.retake} retake</span>
         <span className="asplayed">{GLYPH.asplayed} off the grid</span>
-      </div>
-      {hidden.length > 0 && <div className="tv-hidden">{hidden.join("; ")}</div>}
+      </div>}
+      {!quiet && hidden.length > 0 && <div className="tv-hidden">{hidden.join("; ")}</div>}
       {onToggle && voices.length > 0 && <div className="tv-voices">Click a late or early mark to leave it as played.</div>}
       {bars.map(({ bar, sub, hits }) => {
         const timed = hits.filter((h) => h.missMs !== null && h.missMs !== undefined);

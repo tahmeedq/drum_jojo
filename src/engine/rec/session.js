@@ -247,6 +247,9 @@ let owner = null;         // the song Session.section belongs to
 let lv = null;            // listen-back: { q, i, end, src, stopSong, timer }
 const cache = new WeakMap();  // take -> { key, run }: the fixRun its labels, Listen and Keep share
 const keptTakes = new WeakSet();
+let redoing = null;       // a bar being redone in place: { sec, bar, take }
+let undo = null;          // the last redo, to put back: { songName, olds, sec }
+const keptRuns = new WeakMap();   // kept take -> { rev, run }: its fix and labels
 let writtenRev = 0;       // bumps when the written part changes: measured takes are stale
 let queue = [], ticking = false;  // takes waiting to be measured, one per idle slice
 
@@ -266,7 +269,41 @@ function finish() {
   setSongLoop(r.loop);
   emit("recSession", { section: Session.section, state: "idle" });
 }
-on("transport", (d) => { if (d.playing) Session.stopListen(); else finish(); });
+on("transport", (d) => {
+  if (d.playing) return Session.stopListen();
+  finish();
+  // Stopped by hand before the bar was through: nothing is replaced.
+  if (redoing && !redoing.take) { const { bar } = redoing; redoing = null; emit("recRedo", { state: "cancelled", bar }); }
+});
+// A redo is one pass: when it is through, stop, wait for its sound, swap the bar in.
+on("recTake", (d) => {
+  if (!redoing) return;
+  if (redoing.take) { if (redoing.take.audio !== "pending") finishRedo(); return; }
+  if (!d.last || !covers(d.last, redoing.sec, S.song)) return;
+  // Stop once the recorder is done announcing this pass: stopping inside its
+  // own announcement would make it close the same pass twice.
+  const r = redoing;
+  r.take = d.last;
+  queueMicrotask(() => {
+    if (redoing !== r) return;
+    Session.stop();
+    if (redoing === r && r.take.audio !== "pending") finishRedo();
+  });
+});
+async function finishRedo() {
+  const { take, sec, bar } = redoing;
+  redoing = null;
+  try {
+    if (!takes.includes(take)) throw new Error("Nothing was played");
+    const song = S.song, olds = overlapping(await listKept(song.name), sec);
+    await Session.keep(take, sec, { fixed: true, leave: [], replacing: olds.map((k) => k.key) });
+    undo = { songName: song.name, olds, sec };
+    emit("recRedo", { state: "done", bar });
+  } catch (e) {
+    emit("recRedo", { state: "failed", bar, reason: e.message });
+  }
+}
+const takeOf = (kept) => ({ startBeat: kept.startBeat, bpm: kept.bpm, hits: kept.hits, audio: { rate: kept.rate, chans: kept.chans } });
 on("recPreview", (d) => { if (d.n > 0) Session.stopListen(); });
 
 // A section or listen-back only holds for the song it was made in. Run on
@@ -341,6 +378,41 @@ export const Session = {
     play();
     emit("recSession", { section: sec, state: "recording" });
     return { ok: true };
+  },
+
+  // One bar again, in place: a count-in bar, one pass of the bar, then it
+  // replaces that bar of whatever is kept there. "recRedo" tells how it went.
+  redo(bar) {
+    const one = S.mode === "song" && S.song ? barsSection(S.song, bar, bar) : null;
+    if (!one) return { ok: false, reason: "That bar cannot be recorded on its own in this song" };
+    const r = Session.start(one);
+    if (!r.ok) return r;
+    redoing = { sec: one, bar, take: null };
+    emit("recRedo", { state: "recording", bar });
+    return { ok: true };
+  },
+  redoingBar() { return redoing ? redoing.bar : null; },
+  canUndo() { return !!undo && S.mode === "song" && S.song && undo.songName === S.song.name; },
+  // Puts back what the last redo replaced.
+  async undoRedo() {
+    if (!Session.canUndo()) return;
+    const u = undo; undo = null;
+    const first = Math.min(u.sec.firstBar, ...u.olds.map((k) => k.sec.firstBar));
+    const last = Math.max(u.sec.lastBar, ...u.olds.map((k) => k.sec.lastBar));
+    const gone = (await listKept(u.songName)).filter((k) => k.sec.firstBar >= first && k.sec.lastBar <= last).map((k) => k.key);
+    if (u.olds.length) await replaceKept(u.olds[0].key, u.olds[0], gone.filter((key) => key !== u.olds[0].key), u.olds.slice(1));
+    else for (const key of gone) await deleteKept(key);
+    emit("keptChanged", { songName: u.songName });
+  },
+  // A kept take's hits and labels. Measured only when asked and never while
+  // the transport runs (it is heavy); otherwise the last result or null.
+  keptAnalysis(kept, measure = false) {
+    const c = keptRuns.get(kept);
+    if (c && c.rev === writtenRev) return c.run.analysis;
+    if (!measure || S.playing || !S.song || kept.songName !== S.song.name) return null;
+    const run = fixRun(takeOf(kept), kept.sec, S.song, kept.tolMs, kept);
+    keptRuns.set(kept, { rev: writtenRev, run });
+    return run.analysis;
   },
 
   // Only ends what start() began; another player's transport is left alone.

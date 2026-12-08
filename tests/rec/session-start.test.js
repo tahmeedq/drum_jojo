@@ -1,4 +1,6 @@
+import "fake-indexeddb/auto";
 import { describe, it, expect, beforeEach, vi } from "vitest";
+import { makeTake } from "../helpers/synth.js";
 
 // The transport and recorder, stubbed: start()/stop() must put back exactly
 // what they changed.
@@ -14,14 +16,16 @@ vi.mock("../../src/engine/midi/recorder.js", () => {
   let armed = false;
   return {
     takes: [],
-    tailEnd: () => 0,
+    tailEnd: (end, bar, next) => (next === null ? end + bar : Math.max(end, Math.min(end + bar, next - 0.005))),
     Recorder: { get armed() { return armed; }, arm: vi.fn((v) => { armed = !!v; }), stopPreview: vi.fn() },
   };
 });
 
 const { S, on } = await import("../../src/engine/state.js");
 const { store } = await import("../../src/engine/core/store.js");
-const { Recorder } = await import("../../src/engine/midi/recorder.js");
+const { Recorder, takes } = await import("../../src/engine/midi/recorder.js");
+const { emit } = await import("../../src/engine/state.js");
+const { listKept, deleteKept } = await import("../../src/engine/rec/db.js");
 const { play, stop } = await import("../../src/engine/core/scheduler.js");
 const { Session } = await import("../../src/engine/rec/session.js");
 const { sectionsOf } = await import("../../src/engine/rec/sections.js");
@@ -121,5 +125,82 @@ describe("Session start and stop", () => {
     off();
     expect(Session.section).toBeNull();
     expect(seen).toEqual([{ section: null, state: "idle" }]);
+  });
+});
+
+describe("Redo one bar in place", () => {
+  // The Outro is bar 4; its take starts with bar 3 as the count.
+  const pass = (seed) => {
+    const hits = [8, 9, 10, 11, 12, 13, 14, 15].map((b, i) => ({ beat: b - 8, seed: seed + i }));
+    const t = makeTake({ rate: 48000, bpm: 75, bars: 2, hits });
+    t.hits.forEach((h) => (h.beat += 8));
+    return { ...t, startBeat: 8, endBeat: 16, bpm: 75, songBpm: 75, beats: 4, name: song.name, n: 1 };
+  };
+  const redone = () => new Promise((res) => { const off = on("recRedo", (d) => { if (d.state !== "recording") { off(); res(d); } }); });
+  const keys = async () => (await listKept(song.name)).map((k) => k.key);
+
+  beforeEach(async () => {
+    Session.stop();
+    Object.assign(S, { mode: "song", song, playing: false, songLoop: null, guideMute: false });
+    takes.length = 0;
+    for (const k of await listKept(song.name)) await deleteKept(k.key);
+  });
+
+  it("records one pass, stops, and keeps it as that bar", async () => {
+    expect(Session.redo(4)).toEqual({ ok: true });
+    expect(Session.redoingBar()).toBe(4);
+    expect(S.songLoop).toEqual({ start: 1, end: 2 });
+    const done = redone(), t = pass(1);
+    takes.push(t); emit("recTake", { takes: 1, last: t });
+    expect(S.playing).toBe(true);   // the recorder finishes its pass first
+    expect(await done).toEqual({ state: "done", bar: 4 });
+    expect(S.playing).toBe(false);
+    expect(Session.redoingBar()).toBe(null);
+    expect(await keys()).toEqual(["Test|4|4"]);
+  });
+
+  it("replaces what was kept there, and Undo puts the old one back", async () => {
+    const first = pass(1);
+    takes.push(first);
+    const old = await Session.keep(first, outro, {});
+    Session.redo(4);
+    const done = redone(), t = pass(50);
+    takes.push(t); emit("recTake", { takes: 2, last: t });
+    await done;
+    const now = (await listKept(song.name))[0];
+    expect(now.savedAt).not.toBe(old.savedAt);
+    expect(Session.canUndo()).toBe(true);
+    await Session.undoRedo();
+    expect((await listKept(song.name)).map((k) => [k.key, k.savedAt])).toEqual([[old.key, old.savedAt]]);
+    expect(Session.canUndo()).toBe(false);
+  });
+
+  it("waits for the sound of the pass before keeping it", async () => {
+    Session.redo(4);
+    const done = redone(), t = pass(1), audio = t.audio;
+    t.audio = "pending";
+    takes.push(t); emit("recTake", { takes: 1, last: t });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(await keys()).toEqual([]);
+    t.audio = audio; emit("recTake", { takes: 1 });
+    expect((await done).state).toBe("done");
+  });
+
+  it("replaces nothing when stopped before the bar is through, or when nothing can be kept", async () => {
+    Session.redo(4);
+    let done = redone();
+    Session.stop();
+    expect(await done).toEqual({ state: "cancelled", bar: 4 });
+    Session.redo(4);
+    done = redone();
+    const t = { ...pass(1), audio: null };
+    takes.push(t); emit("recTake", { takes: 1, last: t });
+    expect(await done).toMatchObject({ state: "failed", bar: 4 });
+    expect(await keys()).toEqual([]);
+  });
+
+  it("refuses a bar that is not a part of its own", () => {
+    expect(Session.redo(2).ok).toBe(false);
+    expect(S.playing).toBe(false);
   });
 });

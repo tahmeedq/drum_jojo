@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { S } from "../engine/state.js";
-import { songLoopRange, setSongLoop } from "../engine/core/scheduler.js";
+import { songLoopRange } from "../engine/core/scheduler.js";
 import { Recorder } from "../engine/midi/recorder.js";
 import { AudioIn } from "../engine/audio/input.js";
-import { Session, covers, overlapping, barsSection } from "../engine/rec/session.js";
+import { Session, covers, overlapping } from "../engine/rec/session.js";
 import { sectionsOf, rangeSection } from "../engine/rec/sections.js";
 import { useBus, useForceRender, useRenderOn } from "../hooks/useBus.js";
 import { useKept } from "../hooks/useKept.js";
@@ -46,7 +46,7 @@ export default function RecordPanel() {
   const [confirm, setConfirm] = useState(false);   // Keep would replace kept takes: asking
   const [removing, setRemoving] = useState(null);  // key of the kept take whose removal is being asked
   const [copyBar, setCopyBar] = useState({});      // kept key -> the bar typed into "Copy to bar"
-  const [back, setBack] = useState(null);          // the section a "Redo bar" came from: Keep returns there
+  const [showKept, setShowKept] = useState(true);  // show what is kept, not the newest take
   const [note, setNote] = useState("");
   const [writing, setWriting] = useState(null);    // key of the kept take whose "written part" is being asked
   const [busy, setBusy] = useState(false);
@@ -62,15 +62,31 @@ export default function RecordPanel() {
     if (d.section === null) { setPick(null); setChosen(null); setErr(""); setAsked(false); }
     else if (d.state === "recording") setErr("");
   });
+  useBus("recRedo", (d) => {
+    if (d.state === "recording") { setErr(""); setNote(`Redoing bar ${d.bar}: one bar of count, then play it.`); }
+    else if (d.state === "done") { setShowKept(true); setNote(`Bar ${d.bar} replaced.`); }
+    else if (d.state === "failed") { setNote(""); setErr(`Bar ${d.bar} was not replaced: ${d.reason}. Press Redo to try again.`); }
+    else setNote("");
+  });
   // Measuring is heavy: never in a render, never while the transport runs.
   want.current = [];
   useEffect(() => { if (want.current.length) Session.warm(want.current); });
+  const wantKept = useRef(null);                  // a kept take on screen that is not measured yet
+  wantKept.current = null;
+  useEffect(() => {
+    const k = wantKept.current;
+    if (!k) return undefined;
+    const id = setTimeout(() => { Session.keptAnalysis(k, true); render(); }, 0);
+    return () => clearTimeout(id);
+  });
 
   if (!song) return null;
   const sections = sectionsOf(song), loop = songLoopRange(), loopSec = loop && rangeSection(song, loop.start, loop.end);
   const here = Math.max(0, sections.findIndex((s) => S.songIdx >= s.start && S.songIdx <= s.end));
   const choice = pick === "loop" && !loop ? null : pick;
-  const sec = Session.recording ? Session.section
+  // A bar being redone stays inside its section's view.
+  const redoingBar = Session.redoingBar();
+  const sec = Session.recording && redoingBar === null ? Session.section
     : choice === "loop" ? loopSec : sections[choice ?? here];
   if (!sec) return null;
   const takes = Session.takesFor(sec);
@@ -89,21 +105,28 @@ export default function RecordPanel() {
   const line = (t) => (t.audio === "pending" ? "Still saving the audio…"
     : Session.recording || (S.playing && !ready(t)) ? AFTER_STOP
     : !t.hits.length ? "No MIDI hits" : ready(t) ? summaryLine(ready(t).summary) : CHECKING);
-  const keptHere = overlapping(kept.list, sec);
+  const keptHere = overlapping(kept.list, sec).sort((a, b) => a.sec.firstBar - b.sec.firstBar);
+  // What is kept shows unless a newer take was recorded or picked.
+  const viewKept = keptHere.length > 0 && (!take || showKept);
+  const keptRows = viewKept ? keptHere.map((k) => ({ k, a: Session.keptAnalysis(k) })) : [];
+  if (viewKept && !S.playing && !Session.recording) wantKept.current = keptHere.find((k) => !Session.keptAnalysis(k)) || null;
+  const keptSum = keptRows.every((r) => r.a) && keptRows.reduce((s, r) => {
+    for (const key of ["total", "ok", "fix", "retake", "asplayed"]) s[key] += r.a.summary[key] || 0;
+    s.left += r.a.summary.left || 0;
+    return s;
+  }, { total: 0, ok: 0, fix: 0, retake: 0, asplayed: 0, left: 0 });
 
   // Errors come back as plain words from the session and the store.
   const run = (p) => {
     setErr(""); setBusy(true);
     return Promise.resolve().then(p).catch((e) => setErr(e.message)).finally(() => setBusy(false));
   };
-  // One bar again: loop just that bar, record it, and Keep swaps only that bar.
+  // One bar again, in place: count, one pass, and it replaces that bar.
   const redo = (bar) => {
-    const one = barsSection(song, bar, bar);
-    if (!one) { setErr("That bar cannot be recorded on its own in this song"); return; }
     setErr(""); setAsked(true); setConfirm(false);
-    setSongLoop({ start: one.start, end: one.end });
-    const r = Session.start(one);
-    if (r.ok) { if (pick !== "loop") setBack(choice ?? here); setPick("loop"); setChosen(null); setNote(""); } else setErr(r.reason);
+    if (pick === null) setPick(choice ?? here);
+    const r = Session.redo(bar);
+    if (!r.ok) setErr(r.reason);
   };
   const listenWhy = !take ? "No take yet" : S.playing ? "Stop the song to listen back"
     : take.audio === "pending" ? "Still saving the audio…" : !take.audio ? "No kit sound was recorded" : "";
@@ -132,16 +155,10 @@ export default function RecordPanel() {
   const record = () => {
     setErr(""); setAsked(true); setNote("");
     const r = Session.start(sec);
-    if (r.ok) setPick(choice ?? here); else setErr(r.reason);
+    if (r.ok) { setPick(choice ?? here); setShowKept(false); } else setErr(r.reason);
   };
   const keep = () => run(() => Session.keep(take, sec, { fixed: o.fixed, leave: o.leave, replacing: keptHere.map((k) => k.key) }))
-    .then((done) => {
-      setConfirm(false);
-      if (!done || back === null || pick !== "loop") return;
-      // A redone bar is in: back to the whole section, with every bar still kept.
-      setNote(`Bar ${sec.firstBar} swapped in. Every other bar is still kept.`);
-      setSongLoop(null); setPick(back); setBack(null); setChosen(null);
-    });
+    .then((done) => { setConfirm(false); if (done) { setShowKept(true); setNote("Kept."); } });
   const can = take ? Session.canKeep(take, sec) : { ok: false, reason: "No take yet" };
   // Keep must know what it replaces before it can ask.
   // Nothing reads or writes kept audio mid-take: a store read on the main thread can stall the click.
@@ -177,13 +194,15 @@ export default function RecordPanel() {
       <RecordSettings recording={Session.recording} onChange={render} />
 
       {Session.recording && <div className="recp-live" role="status">
-        Recording {sec.name}{Recorder.state().live ? `: take ${Recorder.state().takes + 1}` : ""}
+        {redoingBar !== null ? `Redoing bar ${redoingBar}` : `Recording ${sec.name}${Recorder.state().live ? `: take ${Recorder.state().takes + 1}` : ""}`}
       </div>}
       {!ain && (asked || Session.recording) && <div className="rec-status recp-warn">
         No kit sound coming in. Turn it on under Kit audio in the coach panel before you record.
       </div>}
 
-      {keptHere.map((k) => (
+      {keptHere.length > 0 && <details className="recp-more">
+        <summary>More</summary>
+        {keptHere.map((k) => (
         <div className="rec-take recp-kept" key={k.key}>
           <span className="rec-take-lbl">
             <span>Kept take{bars(k.sec) === bars(sec) ? "" : `, bars ${bars(k.sec)}`}</span>
@@ -226,15 +245,20 @@ export default function RecordPanel() {
               }}>Put the original part back</Act>}
           </span>
         </div>
-      ))}
+        ))}
+      </details>}
 
-      <TakeList takes={takes} selected={take} line={line} short={short}
+      {!viewKept && <TakeList takes={takes} selected={take} line={line} short={short}
         empty={keptHere.length ? "No new takes of this section yet." : "No takes of this section yet. Press Record and play it through."}
-        onSelect={(t) => { setChosen(t); setConfirm(false); }} />
+        onSelect={(t) => { setChosen(t); setConfirm(false); setShowKept(false); }} />}
 
       {/* Actions sit right under the summary: he should not scroll past every bar to keep a take. */}
-      {take && <div className="recp-summary">{short(take) ? SHORT : noHits ? NO_HITS : line(take)}</div>}
-      {take && <div className="rec-actions">
+      {viewKept && <div className="recp-summary">
+        Kept{keptSum ? `: ${summaryLine(keptSum).replace("fixable", "fixed").replace(/need(s?) a retake/, "to redo")}` : ""}
+        {take && <button className="mini recp-back" onClick={() => setShowKept(false)}>Show the newest take</button>}
+      </div>}
+      {!viewKept && take && <div className="recp-summary">{short(take) ? SHORT : noHits ? NO_HITS : line(take)}</div>}
+      {!viewKept && take && <div className="rec-actions">
         <Act why={listenWhy} onClick={() => listen(true)}>{playing(take, false) ? "Stop" : "Listen raw"}</Act>
         <Act why={outWhy} onClick={() => listen(false)}>
           {playing(take, true) ? "Stop" : o.fixed ? "Listen fixed" : "Listen as it goes out"}
@@ -255,18 +279,27 @@ export default function RecordPanel() {
       </div>}
 
       <div className="rec-actions">
-        {!keptHere.length && <Act why="Keep a take of this section first">Send to GarageBand</Act>}
-        <Act why={recWhy || (kept.list.length ? "" : "Keep a take of a section first")} onClick={() => run(() => Session.sendSong())}>Send whole song so far</Act>
+        <Act why={recWhy || (kept.list.length ? "" : "Keep a take first")} onClick={() => run(() => Session.sendSong())}>Send to GarageBand</Act>
+        {kept.list.length > 0 && <span className="rec-why">one file with everything kept so far, drop it at bar 1</span>}
       </div>
 
-      {note && !err && <div className="rec-status" role="status">{note}</div>}
+      {note && !err && <div className="rec-status" role="status">
+        {note}{" "}
+        {Session.canUndo() && !Session.recording && <button className="mini" disabled={busy}
+          onClick={() => run(() => Session.undoRedo()).then(() => setNote("Put back how it was."))}>Undo</button>}
+      </div>}
       {(err || kept.err) && <div className="rec-status rec-err" role="alert">{err || kept.err}</div>}
 
-      {take && analysis && !noHits && <>
+      {viewKept && keptRows.map(({ k, a }, i) => (a
+        ? <TimingView key={k.key} take={{ startBeat: k.startBeat, endBeat: k.sec.lastBar * k.beats, bpm: k.bpm }} sec={k.sec} song={song}
+            analysis={a} onToggle={null} onListenFrom={() => listenKept(k)} legend={i === 0} quiet
+            onRedo={redo} redoWhy={Session.recording ? (redoingBar !== null ? "Redoing…" : "Stop recording first") : ""} />
+        : <div className="rec-status" key={k.key}>Checking bars {bars(k.sec)}…</div>))}
+
+      {!viewKept && take && analysis && !noHits && <>
         {!o.fixed && <div className="rec-status">Fix timing is off: this take goes out as played, apart from its first downbeat landing on the bar line.</div>}
         <TimingView take={take} sec={sec} song={song} analysis={analysis} onToggle={o.fixed ? toggle : null}
-          onListenFrom={(b) => listen(!!short(take), b)}
-          onRedo={sec.firstBar === sec.lastBar ? null : redo} redoWhy={Session.recording ? "Stop recording first" : ""} />
+          onListenFrom={(b) => listen(!!short(take), b)} />
       </>}
     </section>
   );
