@@ -22,6 +22,16 @@ const PERFECT = 18, GOOD = 45; // ms thresholds
 let access = null, inputs = [];
 let expected = [];            // {id, time, step, v, used}
 const recent = [];           // last N signed ms offsets
+const run = [];              // every signed ms offset since the transport started
+
+// The latency setting that centres a run of signed misses (ms) on zero: the
+// middle miss, so a few wild hits do not pull it. Too few hits, or a middle
+// already within 3 ms, leaves the setting alone.
+export function zeroFrom(deltas, offset) {
+  if (deltas.length < 16) return offset;
+  const mid = [...deltas].sort((a, b) => a - b)[Math.floor(deltas.length / 2)];
+  return Math.abs(mid) < 3 ? offset : Math.max(-40, Math.min(120, Math.round(offset + mid)));
+}
 let totalMatched = 0, totalInGood = 0, totalDynOk = 0;
 
 // Collect scheduled notes to grade against.
@@ -99,6 +109,7 @@ export const MIDI = {
     const dynOk = dynamicsOk(best.v, midiVel);
     totalMatched++; if (rating !== "off") totalInGood++; if (dynOk) totalDynOk++;
     recent.push(deltaMs); if (recent.length > 24) recent.shift();
+    run.push(deltaMs);
     emit("midiHit", { id, step: best.step, deltaMs, rating, dynOk, expectV: best.v, matched: true });
     this._emitStats();
   },
@@ -113,7 +124,7 @@ export const MIDI = {
   },
 
   reset() {
-    expected = []; recent.length = 0; totalMatched = 0; totalInGood = 0; totalDynOk = 0;
+    expected = []; recent.length = 0; run.length = 0; totalMatched = 0; totalInGood = 0; totalDynOk = 0;
     emit("timingStats", { mean: 0, spread: 0, acc: 0, dynAcc: 0, samples: 0 });
   },
 
@@ -128,6 +139,15 @@ export const MIDI = {
     this.reset();
     emit("midiCal", { offset: store.midiOffset });
     return store.midiOffset;
+  },
+
+  // Centre the grader on the run just played, so the fixed delay of the kit
+  // and computer never reads as late hits. Called when a recording ends.
+  autoZero() {
+    const next = zeroFrom(run, store.midiOffset);
+    run.length = 0;
+    if (next !== store.midiOffset) this.setOffset(next);
+    return next;
   },
 
   // Inject a hit without hardware (used by tests / dev tools).

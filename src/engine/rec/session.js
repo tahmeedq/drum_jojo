@@ -12,6 +12,7 @@ import { S, emit, on } from "../state.js";
 import { store, saveStore } from "../core/store.js";
 import { play, stop, setSongLoop, setSongPart, setBpm } from "../core/scheduler.js";
 import { Recorder, takes, tailEnd } from "../midi/recorder.js";
+import { MIDI } from "../midi/midi.js";
 import { Audio } from "../audio/engine.js";
 import { wavBytes } from "../audio/input.js";
 import { Backing } from "../audio/backing.js";
@@ -266,6 +267,7 @@ function finish() {
   if (!rec) return;
   const r = rec; rec = null;
   lastRec = Date.now();
+  MIDI.autoZero();
   S.countIn = r.countIn;
   Recorder.arm(r.armed);
   S.guideMute = r.mute;
