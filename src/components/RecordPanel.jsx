@@ -14,6 +14,8 @@ import { useKept } from "../hooks/useKept.js";
 import TakeList, { summaryLine } from "./TakeList.jsx";
 import TimingView from "./TimingView.jsx";
 import RecordSettings from "./RecordSettings.jsx";
+import TimingCheck from "./TimingCheck.jsx";
+import { Calibrate } from "../engine/midi/calibrate.js";
 import "../styles/record.css";
 
 const DEFAULT = { fixed: true, leave: [] };
@@ -132,6 +134,7 @@ export default function RecordPanel() {
       try { await AudioIn.open(store.audioIn || undefined); } catch (e) { await AudioIn.open(undefined); }
     }
     render();
+    Calibrate.start();   // straight into the timing check
   });
   const keptSum = keptRows.every((r) => r.a) && keptRows.reduce((s, r) => {
     for (const key of ["total", "ok", "fix", "retake", "asplayed"]) s[key] += r.a.summary[key] || 0;
@@ -223,6 +226,8 @@ export default function RecordPanel() {
         <button className="mini on" disabled={busy} onClick={connectKit}>Connect kit</button>
         <span className="rec-why">{!S.midiOn && !ain ? "Turns on the pads (MIDI) and the kit sound." : !ain ? "The kit sound is off." : "The pads (MIDI) are off."} The browser may ask to allow it.</span>
       </div>}
+
+      {S.midiOn && !Session.recording && <TimingCheck why={S.playing ? "Stop the song first" : ""} />}
 
       {keptHere.length > 0 && <details className="recp-more">
         <summary>More</summary>

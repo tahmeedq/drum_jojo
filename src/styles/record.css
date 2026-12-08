@@ -110,3 +110,13 @@ button.tv-dot:focus-visible{outline:2px solid var(--txt);outline-offset:1px}
 .tv-redo.hot{opacity:1;border-color:var(--bad);color:var(--bad)}
 .tv-redo:hover{opacity:1}
 .recp-connect{display:flex;align-items:center;gap:10px;margin:6px 0}
+.tc{margin:6px 0;padding:8px 10px;border:1px solid rgba(255,255,255,.12);border-radius:8px}
+.tc-msg{font-size:13px}
+.tc-strip{position:relative;height:30px;margin:8px 0 4px;border-radius:6px;background:rgba(255,255,255,.06)}
+.tc-mid{position:absolute;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;background:rgba(255,255,255,.55)}
+.tc-dot{position:absolute;top:50%;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;background:#e5674f;opacity:.55}
+.tc-dot.ok{background:#5fce8a}
+.tc-dot.new{opacity:1;outline:2px solid rgba(255,255,255,.7)}
+.tc-l,.tc-r{position:absolute;bottom:1px;font-size:10px;opacity:.5}
+.tc-l{left:6px}.tc-r{right:6px}
+.tc-foot{display:flex;justify-content:space-between;align-items:center;font-size:12px}

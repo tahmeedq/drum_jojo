@@ -87,6 +87,7 @@ export const MIDI = {
     const id = GM_DRUM_MAP[note];
     const tC = Audio.perfToCtx(msg.timeStamp || performance.now());
     if (S.midiMonitor && id) trigger(id, Audio.now() + 0.001, Math.min(1.4, vel / 100), "monitor");
+    emit("midiRaw", { note, vel, tC });
     Recorder.hit(note, vel, tC);
     this._grade(id, tC, vel);
   },
