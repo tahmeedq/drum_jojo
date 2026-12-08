@@ -603,6 +603,21 @@ export const Session = {
     playBack(span, keptAudio(kept, S.song).chans, kept.rate, null, { take: kept, fixed: kept.fixed });
   },
 
+  // Everything kept in these pieces, played in place as one stretch: fixed
+  // (as it goes out) or raw (as played). Bars with nothing kept are silent.
+  listenKeptAll(list, raw = false) {
+    sync();
+    Session.stopListen();
+    if (!list.length || S.playing || S.mode !== "song" || list.some((k) => k.songName !== S.song.name)) return;
+    const song = S.song, beats = beatsPerBar(song);
+    const first = Math.min(...list.map((k) => k.sec.firstBar)), last = Math.max(...list.map((k) => k.sec.lastBar));
+    const mix = songAudio(
+      list.map((k) => ({ ...k, chans: raw ? k.chans : keptAudio(k, song).chans, sec: { ...k.sec, firstBar: k.sec.firstBar - first + 1 } })),
+      { totalBars: last - first + 1, beats, bpm: list[0].bpm },
+    );
+    playBack({ startBeat: (first - 1) * beats, endBeat: last * beats, bpm: list[0].bpm }, mix.chans, mix.rate, null, { take: "kept", fixed: !raw });
+  },
+
   stopListen() {
     if (!lv) return;
     clearInterval(lv.timer);

@@ -304,6 +304,15 @@ export default function RecordPanel() {
         <Act why={Session.recording ? "Already recording" : kitWhy} onClick={record}>Record again</Act>
       </div>}
 
+      {viewKept && <div className="rec-actions">
+        {[false, true].map((raw) => (
+          <Act key={String(raw)} why={recWhy || (S.playing ? "Stop the song to listen back" : "")} onClick={() => {
+            setErr("");
+            if (playing("kept", !raw)) Session.stopListen(); else Session.listenKeptAll(keptHere, raw);
+          }}>{playing("kept", !raw) ? "Stop" : raw ? "Listen as played" : "Listen fixed"}</Act>
+        ))}
+      </div>}
+
       <div className="rec-actions">
         <Act why={recWhy || (kept.list.length ? "" : "Keep a take first")} onClick={() => run(() => Session.sendSong()).then(() => setNote(`Saved "${Session.fileName()}" to Downloads: your drums with the timing fixed. Drag it into GarageBand at bar 1.`))}>Send to GarageBand</Act>
         {kept.list.length > 0 && <span className="rec-why">one file with everything kept so far, drop it at bar 1</span>}
