@@ -70,7 +70,7 @@ export default function RecordPanel() {
   useBus("recRedo", (d) => {
     const bar = d.bar !== null && d.bar !== undefined;
     if (d.state === "recording") { setErr(""); setNote(`Redoing bar ${d.bar}: one bar of count, then play it.`); }
-    else if (d.state === "done") { setShowKept(true); setNote(bar ? `Bar ${d.bar} replaced.` : "Kept."); }
+    else if (d.state === "done") { setShowKept(true); setNote(bar ? `Bar ${d.bar} replaced.` : d.replaced ? "Kept. It replaced the take you had." : "Kept."); }
     else if (d.state === "recorded") { setShowKept(false); setNote(""); }
     else if (d.state === "failed") { setNote(""); setErr(bar ? `Bar ${d.bar} was not replaced: ${d.reason}. Press Redo to try again.` : d.reason); }
     else { setErr(""); setNote(bar ? `Bar ${d.bar} was not replaced: you stopped before it finished.` : ""); }

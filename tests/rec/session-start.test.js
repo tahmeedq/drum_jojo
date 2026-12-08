@@ -155,7 +155,7 @@ describe("Redo one bar in place", () => {
     const done = redone(), t = pass(1);
     takes.push(t); emit("recTake", { takes: 1, last: t });
     expect(S.playing).toBe(true);   // the recorder finishes its pass first
-    expect(await done).toEqual({ state: "done", bar: 4 });
+    expect(await done).toMatchObject({ state: "done", bar: 4 });
     expect(S.playing).toBe(false);
     expect(Session.redoingBar()).toBe(null);
     expect(await keys()).toEqual(["Test|4|4"]);
@@ -201,19 +201,20 @@ describe("Redo one bar in place", () => {
     expect(await keys()).toEqual([]);
   });
 
-  it("keeps a whole-section pass by itself only where nothing is kept yet", async () => {
+  it("keeps a whole-section pass by itself, and Undo puts the old one back", async () => {
     Object.assign(S, { countIn: true, bpm: 60 });
     expect(Session.record(outro)).toEqual({ ok: true });
     expect([S.countIn, S.bpm]).toEqual([false, 75]);   // the lead-in bar is the count, at the song's tempo
     let done = redone(), t = pass(1);
     takes.push(t); emit("recTake", { takes: 1, last: t });
-    expect(await done).toEqual({ state: "done", bar: null });
+    expect(await done).toEqual({ state: "done", bar: null, replaced: false });
     expect(S.countIn).toBe(true);
     const first = (await listKept(song.name))[0];
     Session.record(outro);
     done = redone(); t = pass(50);
     takes.push(t); emit("recTake", { takes: 2, last: t });
-    expect(await done).toEqual({ state: "recorded", bar: null });
+    expect(await done).toEqual({ state: "done", bar: null, replaced: true });
+    await Session.undoRedo();
     expect((await listKept(song.name))[0].savedAt).toBe(first.savedAt);
     expect(Session.justRecorded).toBe(true);
   });

@@ -301,12 +301,12 @@ async function finishRedo() {
   try {
     if (!takes.includes(take)) throw new Error("Nothing was played");
     const song = S.song, olds = overlapping(await listKept(song.name), sec);
-    // A whole section is kept by itself only where nothing is kept yet and
-    // the take is whole; otherwise it waits for Keep.
-    if (bar === null && (olds.length || !canKeep(take, sec, song).ok)) return emit("recRedo", { state: "recorded", bar });
+    // A whole take is kept by itself, over what was kept there (Undo puts
+    // that back); a take that cannot be kept waits on screen instead.
+    if (bar === null && !canKeep(take, sec, song).ok) return emit("recRedo", { state: "recorded", bar });
     await Session.keep(take, sec, { fixed: true, leave: [], replacing: olds.map((k) => k.key) });
     undo = { songName: song.name, olds, sec };
-    emit("recRedo", { state: "done", bar });
+    emit("recRedo", { state: "done", bar, replaced: olds.length > 0 });
   } catch (e) {
     emit("recRedo", { state: "failed", bar, reason: e.message });
   }
@@ -395,8 +395,8 @@ export const Session = {
 
   // One bar again, in place: a count-in bar, one pass of the bar, then it
   // replaces that bar of whatever is kept there. "recRedo" tells how it went.
-  // One pass of the section, then it stops by itself. Kept at once when
-  // nothing is kept there yet ("recRedo" done), else it waits for Keep ("recorded").
+  // One pass of the section, then it stops by itself and is kept in place
+  // ("recRedo" done); a take that cannot be kept waits on screen ("recorded").
   record(sec) {
     const r = Session.start(sec);
     if (r.ok) redoing = { sec, bar: null, take: null };
