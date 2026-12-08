@@ -181,6 +181,12 @@ export default function RecordPanel() {
     const r = Session.record(sec);
     if (r.ok) { setPick(choice ?? here); setShowKept(false); } else setErr(r.reason);
   };
+  const keptFixed = keptHere.every((k) => k.fixed);
+  // Leave one moved hit of a kept take as played, or move it again; a flam or double goes together.
+  const toggleKept = (k, a, i) => {
+    const h = a.hits.find((x) => x.i === i), group = (j) => a.hits.find((x) => x.i === j)?.group;
+    run(() => Session.changeKept([[k, { leave: h.left ? k.leave.filter((j) => j !== i && group(j) !== h.group) : [...k.leave, i] }]]));
+  };
   const keep = () => run(() => Session.keep(take, sec, { fixed: o.fixed, leave: o.leave, replacing: keptHere.map((k) => k.key) }))
     .then((done) => { setConfirm(false); if (done) { setShowKept(true); setNote("Kept."); } });
   const can = take ? Session.canKeep(take, sec) : { ok: false, reason: "No take yet" };
@@ -311,6 +317,11 @@ export default function RecordPanel() {
             if (playing("kept", !raw)) Session.stopListen(); else Session.listenKeptAll(keptHere, raw);
           }}>{playing("kept", !raw) ? "Stop" : raw ? "Listen as played" : "Listen fixed"}</Act>
         ))}
+        <Act why={recWhy || (busy ? "Saving…" : "")} cls={keptFixed ? " on" : ""} aria-pressed={keptFixed}
+          onClick={() => run(() => Session.changeKept(keptHere.map((k) => [k, { fixed: !keptFixed }])))}>
+          Fix timing: {keptFixed ? "on" : "off"}
+        </Act>
+        <Act why={Session.recording ? "Already recording" : kitWhy} onClick={record}>Record again</Act>
       </div>}
 
       <div className="rec-actions">
@@ -327,7 +338,8 @@ export default function RecordPanel() {
 
       {viewKept && keptRows.map(({ k, a }, i) => (a
         ? <TimingView key={k.key} take={{ startBeat: k.startBeat, endBeat: k.sec.lastBar * k.beats, bpm: k.bpm }} sec={k.sec} song={song}
-            analysis={a} onToggle={null} onListenFrom={() => listenKept(k)} legend={i === 0} quiet
+            analysis={a} onToggle={k.fixed && !Session.recording ? (j) => toggleKept(k, a, j) : null}
+            onListenFrom={(b) => { if (S.playing) return setErr("Stop the song to listen back"); setErr(""); Session.listenKeptAll(keptHere, false, b); }} legend={i === 0} quiet
             onRedo={redo} hot={redoBars} redoWhy={Session.recording ? (redoingBar !== null ? "Redoing…" : "Stop recording first") : kitWhy} />
         : <div className="rec-status" key={k.key}>Checking bars {bars(k.sec)}…</div>))}
 

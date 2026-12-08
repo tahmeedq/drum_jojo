@@ -21,7 +21,7 @@ import { analyze } from "./timing.js";
 import { fixTake } from "./fix.js";
 import { sectionAudio, songAudio, sectionFileName, songFileName } from "./exporter.js";
 import { barOfPart, beatsPerBar, sectionKey, rangeSection } from "./sections.js";
-import { listKept, replaceKept, deleteKept } from "./db.js";
+import { listKept, replaceKept, deleteKept, putKept } from "./db.js";
 import { barsFromHits, canWrite, applyWritten, clearWritten, writtenIn } from "./written.js";
 
 const HALF16 = 1 / 8;      // beats: how far a take's ends may miss a bar line
@@ -605,7 +605,14 @@ export const Session = {
 
   // Everything kept in these pieces, played in place as one stretch: fixed
   // (as it goes out) or raw (as played). Bars with nothing kept are silent.
-  listenKeptAll(list, raw = false) {
+  // Change how kept takes go out (Fix timing on or off, hits left as played)
+  // without recording again: the sound as played is what is stored.
+  async changeKept(changes) {
+    for (const [k, patch] of changes) await putKept(k.key, { ...k, ...patch });
+    if (changes.length) emit("keptChanged", { songName: changes[0][0].songName });
+  },
+
+  listenKeptAll(list, raw = false, fromBar = null) {
     sync();
     Session.stopListen();
     if (!list.length || S.playing || S.mode !== "song" || list.some((k) => k.songName !== S.song.name)) return;
@@ -615,7 +622,7 @@ export const Session = {
       list.map((k) => ({ ...k, chans: raw ? k.chans : keptAudio(k, song).chans, sec: { ...k.sec, firstBar: k.sec.firstBar - first + 1 } })),
       { totalBars: last - first + 1, beats, bpm: list[0].bpm },
     );
-    playBack({ startBeat: (first - 1) * beats, endBeat: last * beats, bpm: list[0].bpm }, mix.chans, mix.rate, null, { take: "kept", fixed: !raw });
+    playBack({ startBeat: (first - 1) * beats, endBeat: last * beats, bpm: list[0].bpm }, mix.chans, mix.rate, fromBar, { take: "kept", fixed: !raw });
   },
 
   stopListen() {
