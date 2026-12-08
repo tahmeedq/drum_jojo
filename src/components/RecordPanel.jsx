@@ -46,6 +46,8 @@ export default function RecordPanel() {
   const [confirm, setConfirm] = useState(false);   // Keep would replace kept takes: asking
   const [removing, setRemoving] = useState(null);  // key of the kept take whose removal is being asked
   const [copyBar, setCopyBar] = useState({});      // kept key -> the bar typed into "Copy to bar"
+  const [back, setBack] = useState(null);          // the section a "Redo bar" came from: Keep returns there
+  const [note, setNote] = useState("");
   const [writing, setWriting] = useState(null);    // key of the kept take whose "written part" is being asked
   const [busy, setBusy] = useState(false);
   const opts = useRef(new WeakMap());             // take -> { fixed, leave }: per take, default fix on
@@ -101,7 +103,7 @@ export default function RecordPanel() {
     setErr(""); setAsked(true); setConfirm(false);
     setSongLoop({ start: one.start, end: one.end });
     const r = Session.start(one);
-    if (r.ok) { setPick("loop"); setChosen(null); } else setErr(r.reason);
+    if (r.ok) { if (pick !== "loop") setBack(choice ?? here); setPick("loop"); setChosen(null); setNote(""); } else setErr(r.reason);
   };
   const listenWhy = !take ? "No take yet" : S.playing ? "Stop the song to listen back"
     : take.audio === "pending" ? "Still saving the audio…" : !take.audio ? "No kit sound was recorded" : "";
@@ -128,12 +130,18 @@ export default function RecordPanel() {
   };
   // Pin the choice, or the panel would follow the playhead away from the takes.
   const record = () => {
-    setErr(""); setAsked(true);
+    setErr(""); setAsked(true); setNote("");
     const r = Session.start(sec);
     if (r.ok) setPick(choice ?? here); else setErr(r.reason);
   };
   const keep = () => run(() => Session.keep(take, sec, { fixed: o.fixed, leave: o.leave, replacing: keptHere.map((k) => k.key) }))
-    .then(() => setConfirm(false));
+    .then((done) => {
+      setConfirm(false);
+      if (!done || back === null || pick !== "loop") return;
+      // A redone bar is in: back to the whole section, with every bar still kept.
+      setNote(`Bar ${sec.firstBar} swapped in. Every other bar is still kept.`);
+      setSongLoop(null); setPick(back); setBack(null); setChosen(null);
+    });
   const can = take ? Session.canKeep(take, sec) : { ok: false, reason: "No take yet" };
   // Keep must know what it replaces before it can ask.
   // Nothing reads or writes kept audio mid-take: a store read on the main thread can stall the click.
@@ -251,6 +259,7 @@ export default function RecordPanel() {
         <Act why={recWhy || (kept.list.length ? "" : "Keep a take of a section first")} onClick={() => run(() => Session.sendSong())}>Send whole song so far</Act>
       </div>
 
+      {note && !err && <div className="rec-status" role="status">{note}</div>}
       {(err || kept.err) && <div className="rec-status rec-err" role="alert">{err || kept.err}</div>}
 
       {take && analysis && !noHits && <>
