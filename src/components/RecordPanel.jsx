@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { S } from "../engine/state.js";
-import { songLoopRange } from "../engine/core/scheduler.js";
+import { songLoopRange, setSongLoop } from "../engine/core/scheduler.js";
 import { Recorder } from "../engine/midi/recorder.js";
 import { AudioIn } from "../engine/audio/input.js";
-import { Session, covers, overlapping } from "../engine/rec/session.js";
+import { Session, covers, overlapping, barsSection } from "../engine/rec/session.js";
 import { sectionsOf, rangeSection } from "../engine/rec/sections.js";
 import { useBus, useForceRender, useRenderOn } from "../hooks/useBus.js";
 import { useKept } from "../hooks/useKept.js";
@@ -93,6 +93,15 @@ export default function RecordPanel() {
   const run = (p) => {
     setErr(""); setBusy(true);
     return Promise.resolve().then(p).catch((e) => setErr(e.message)).finally(() => setBusy(false));
+  };
+  // One bar again: loop just that bar, record it, and Keep swaps only that bar.
+  const redo = (bar) => {
+    const one = barsSection(song, bar, bar);
+    if (!one) { setErr("That bar cannot be recorded on its own in this song"); return; }
+    setErr(""); setAsked(true); setConfirm(false);
+    setSongLoop({ start: one.start, end: one.end });
+    const r = Session.start(one);
+    if (r.ok) { setPick("loop"); setChosen(null); } else setErr(r.reason);
   };
   const listenWhy = !take ? "No take yet" : S.playing ? "Stop the song to listen back"
     : take.audio === "pending" ? "Still saving the audio…" : !take.audio ? "No kit sound was recorded" : "";
@@ -247,7 +256,8 @@ export default function RecordPanel() {
       {take && analysis && !noHits && <>
         {!o.fixed && <div className="rec-status">Fix timing is off: this take goes out as played, apart from its first downbeat landing on the bar line.</div>}
         <TimingView take={take} sec={sec} song={song} analysis={analysis} onToggle={o.fixed ? toggle : null}
-          onListenFrom={(b) => listen(!!short(take), b)} />
+          onListenFrom={(b) => listen(!!short(take), b)}
+          onRedo={sec.firstBar === sec.lastBar ? null : redo} redoWhy={Session.recording ? "Stop recording first" : ""} />
       </>}
     </section>
   );

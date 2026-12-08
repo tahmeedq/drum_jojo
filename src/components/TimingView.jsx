@@ -38,7 +38,7 @@ function look(h, left) {
    buttons that toggle "leave as played" (plain marks when onToggle is null, as
    with Fix off nothing moves); the bar number plays from that bar. A take
    stopped part way shows the bars it reached. */
-export default function TimingView({ take, sec, song, analysis, onToggle, onListenFrom }) {
+export default function TimingView({ take, sec, song, analysis, onToggle, onListenFrom, onRedo, redoWhy }) {
   const bpb = beatsPerBar(song), spb = 60 / take.bpm;
   const lastBar = Math.min(sec.lastBar, Math.floor((take.endBeat - 1e-6) / bpb) + 1);
   const bars = [];
@@ -100,6 +100,8 @@ export default function TimingView({ take, sec, song, analysis, onToggle, onList
               })}
             </div>
             <span className="tv-worst" title="Furthest off in this bar, ms">{worst ? signed(worst.missMs) : ""}</span>
+            {onRedo && <button className="mini tv-redo" disabled={!!redoWhy} title={redoWhy || `Record bar ${bar} again and swap only that bar`}
+              onClick={() => onRedo(bar)}>Redo bar {bar}</button>}
           </div>
         );
       })}

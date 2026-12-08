@@ -66,7 +66,7 @@
 .tv-legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:11.5px;color:var(--muted)}
 .tv-legend span{white-space:nowrap}
 .tv-voices{font-size:11px;color:var(--muted2);margin-bottom:2px}
-.tv-row{display:grid;grid-template-columns:38px auto minmax(0,1fr) 52px;align-items:stretch;gap:6px 10px}
+.tv-row{display:grid;grid-template-columns:38px auto minmax(0,1fr) 52px auto;align-items:stretch;gap:6px 10px}
 .tv-lanes{display:flex;flex-direction:column;justify-content:space-around;padding:4px 0;font-size:11px;
   color:var(--muted);text-align:right;white-space:nowrap}
 .tv-lanes span{line-height:1}
@@ -102,3 +102,4 @@ button.tv-dot:focus-visible{outline:2px solid var(--txt);outline-offset:1px}
 .tv-hidden{font-size:11.5px;color:var(--warn)}
 .recp-copy label{font-size:12.5px;color:var(--txt);display:inline-flex;align-items:center;gap:6px}
 .recp-copy input{width:56px;padding:3px 6px;border-radius:6px;border:1px solid var(--line,#2a3140);background:transparent;color:inherit;font:inherit}
+.tv-redo{align-self:center;white-space:nowrap}
