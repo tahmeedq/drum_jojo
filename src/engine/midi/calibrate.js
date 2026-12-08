@@ -48,6 +48,12 @@ on("midiRaw", ({ tC }) => {
   }
   tell();
 });
+// The pads coming on, from any Connect button, goes straight into the check.
+let padsOn = false;
+on("midiState", (d) => {
+  if (d.on && !padsOn) Calibrate.start();
+  padsOn = !!d.on;
+});
 on("transport", (d) => { if (d.playing && timer) end("idle"); });
 
 export const Calibrate = {

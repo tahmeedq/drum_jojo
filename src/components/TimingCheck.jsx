@@ -1,14 +1,15 @@
 import { Calibrate } from "../engine/midi/calibrate.js";
 import { useRenderOn } from "../hooks/useBus.js";
+import "../styles/record.css";
 
 const SPAN = 60;   // ms shown either side of the click
 const word = (ms) => (Math.abs(ms) < 3 ? "on the click" : `${Math.abs(ms)} ms ${ms > 0 ? "late" : "early"}`);
 
 // The timing check: a strip with the click in the middle and a dot per hit.
-export default function TimingCheck({ why }) {
+export default function TimingCheck({ why, button = true }) {
   useRenderOn(["calib"]);
   const { phase, hits, need, offset, result } = Calibrate.state();
-  if (phase === "idle") return (
+  if (phase === "idle") return !button ? null : (
     <div className="recp-connect">
       <button className="mini" disabled={!!why} onClick={() => Calibrate.start()}>Check timing</button>
       <span className="rec-why">{why || "Hit along with a click to set the kit's delay."}</span>

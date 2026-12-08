@@ -1,3 +1,4 @@
+import TimingCheck from "./TimingCheck.jsx";
 import { useEffect, useRef, useState } from "react";
 import { S, on } from "../engine/state.js";
 import { MIDI } from "../engine/midi/midi.js";
@@ -214,6 +215,8 @@ export default function MidiPanel() {
           </div>
         )}
       </div>
+
+      <TimingCheck button={false} />
 
       <div className="midi-cal">
         <div className="cal-head">
