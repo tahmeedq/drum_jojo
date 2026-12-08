@@ -17,6 +17,7 @@ import NotesStrip from "./components/NotesStrip.jsx";
 import RecordPanel from "./components/RecordPanel.jsx";
 import SongBuilder from "./components/SongBuilder.jsx";
 import SessionSummary from "./components/SessionSummary.jsx";
+import { Session } from "./engine/rec/session.js";
 import CommandPalette from "./components/CommandPalette.jsx";
 import PracticeDashboard from "./components/PracticeDashboard.jsx";
 import Onboarding from "./components/Onboarding.jsx";
@@ -41,6 +42,7 @@ export default function App() {
     const st = lastStats.current;
     const stats = { ...st, bpm: S.bpm };
     const newBest = recordSession({ item: S.itemKey, secs: d.sessionSecs, stats });
+    if (Session.justRecorded) return;   // a recording shows its own result
     if (d.sessionSecs > 6 || st.samples >= 8) {
       setSummary({ secs: d.sessionSecs, stats, reps: S.repCount, newBest, midi: S.midiOn });
     }

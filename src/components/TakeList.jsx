@@ -3,7 +3,7 @@ import { Recorder } from "../engine/midi/recorder.js";
 // "42 of 58 on time, 11 fixable, 5 need a retake". Hits off the grid on
 // purpose count as on time; hits the owner left as played get their own count.
 export function summaryLine(s) {
-  return `${s.ok + s.asplayed} of ${s.total} on time, ${s.fix} fixable, ${s.retake} need${s.retake === 1 ? "s" : ""} a retake` +
+  return `${s.ok + s.asplayed} of ${s.total} on time, ${s.fix} fixed, ${s.retake} to redo` +
     (s.left ? `, ${s.left} left as played` : "");
 }
 

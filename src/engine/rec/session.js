@@ -10,7 +10,7 @@
    ============================================================ */
 import { S, emit, on } from "../state.js";
 import { store, saveStore } from "../core/store.js";
-import { play, stop, setSongLoop, setSongPart } from "../core/scheduler.js";
+import { play, stop, setSongLoop, setSongPart, setBpm } from "../core/scheduler.js";
 import { Recorder, takes, tailEnd } from "../midi/recorder.js";
 import { Audio } from "../audio/engine.js";
 import { wavBytes } from "../audio/input.js";
@@ -261,9 +261,12 @@ function download(chans, rate, name) {
 }
 
 // Put back what start() changed, however the transport was stopped.
+let lastRec = 0;          // when a recording last ended (ms)
 function finish() {
   if (!rec) return;
   const r = rec; rec = null;
+  lastRec = Date.now();
+  S.countIn = r.countIn;
   Recorder.arm(r.armed);
   S.guideMute = r.mute;
   setSongLoop(r.loop);
@@ -296,6 +299,9 @@ async function finishRedo() {
   try {
     if (!takes.includes(take)) throw new Error("Nothing was played");
     const song = S.song, olds = overlapping(await listKept(song.name), sec);
+    // A whole section is kept by itself only where nothing is kept yet and
+    // the take is whole; otherwise it waits for Keep.
+    if (bar === null && (olds.length || !canKeep(take, sec, song).ok)) return emit("recRedo", { state: "recorded", bar });
     await Session.keep(take, sec, { fixed: true, leave: [], replacing: olds.map((k) => k.key) });
     undo = { songName: song.name, olds, sec };
     emit("recRedo", { state: "done", bar });
@@ -364,13 +370,18 @@ function pump() {
 export const Session = {
   section: null,
   get recording() { return !!rec; },
+  // True while recording and just after: the practice summary stays away.
+  get justRecorded() { return !!rec || Date.now() - lastRec < 1500; },
 
   start(sec) {
     if (S.mode !== "song" || !S.song) return { ok: false, reason: "Open a song first" };
     if (!sectionIn(S.song, sec)) return { ok: false, reason: "This section is not in this song" };
     if (S.playing) stop();
     finish();
-    rec = { loop: S.songLoop, mute: S.guideMute, armed: Recorder.armed };
+    rec = { loop: S.songLoop, mute: S.guideMute, armed: Recorder.armed, countIn: S.countIn };
+    // The lead-in bar is the count, at the song's own tempo: a take at any other tempo cannot be kept.
+    S.countIn = false;
+    if (S.bpm !== S.song.bpm) setBpm(S.song.bpm);
     Session.section = sec; owner = S.song;
     setSongLoop({ start: leadStart(S.song, sec, store.recLeadBars), end: sec.end });
     S.guideMute = store.recMuteWritten;
@@ -382,6 +393,13 @@ export const Session = {
 
   // One bar again, in place: a count-in bar, one pass of the bar, then it
   // replaces that bar of whatever is kept there. "recRedo" tells how it went.
+  // One pass of the section, then it stops by itself. Kept at once when
+  // nothing is kept there yet ("recRedo" done), else it waits for Keep ("recorded").
+  record(sec) {
+    const r = Session.start(sec);
+    if (r.ok) redoing = { sec, bar: null, take: null };
+    return r;
+  },
   redo(bar) {
     const one = S.mode === "song" && S.song ? barsSection(S.song, bar, bar) : null;
     if (!one) return { ok: false, reason: "That bar cannot be recorded on its own in this song" };
@@ -392,6 +410,7 @@ export const Session = {
     return { ok: true };
   },
   redoingBar() { return redoing ? redoing.bar : null; },
+  fileName() { return songFileName(S.song.name); },
   canUndo() { return !!undo && S.mode === "song" && S.song && undo.songName === S.song.name; },
   // Puts back what the last redo replaced.
   async undoRedo() {

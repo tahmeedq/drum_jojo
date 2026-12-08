@@ -10,6 +10,8 @@ vi.mock("../../src/engine/core/scheduler.js", async () => {
     play: vi.fn(() => { S.playing = true; emit("transport", { playing: true }); }),
     stop: vi.fn(() => { if (!S.playing) return; S.playing = false; emit("transport", { playing: false }); }),
     setSongLoop: vi.fn((r) => { S.songLoop = r; }),
+    setSongPart: vi.fn(),
+    setBpm: vi.fn((v) => { S.bpm = v; }),
   };
 });
 vi.mock("../../src/engine/midi/recorder.js", () => {
@@ -197,6 +199,23 @@ describe("Redo one bar in place", () => {
     takes.push(t); emit("recTake", { takes: 1, last: t });
     expect(await done).toMatchObject({ state: "failed", bar: 4 });
     expect(await keys()).toEqual([]);
+  });
+
+  it("keeps a whole-section pass by itself only where nothing is kept yet", async () => {
+    Object.assign(S, { countIn: true, bpm: 60 });
+    expect(Session.record(outro)).toEqual({ ok: true });
+    expect([S.countIn, S.bpm]).toEqual([false, 75]);   // the lead-in bar is the count, at the song's tempo
+    let done = redone(), t = pass(1);
+    takes.push(t); emit("recTake", { takes: 1, last: t });
+    expect(await done).toEqual({ state: "done", bar: null });
+    expect(S.countIn).toBe(true);
+    const first = (await listKept(song.name))[0];
+    Session.record(outro);
+    done = redone(); t = pass(50);
+    takes.push(t); emit("recTake", { takes: 2, last: t });
+    expect(await done).toEqual({ state: "recorded", bar: null });
+    expect((await listKept(song.name))[0].savedAt).toBe(first.savedAt);
+    expect(Session.justRecorded).toBe(true);
   });
 
   it("refuses a bar that is not a part of its own", () => {

@@ -3,6 +3,10 @@ import { S } from "../engine/state.js";
 import { songLoopRange } from "../engine/core/scheduler.js";
 import { Recorder } from "../engine/midi/recorder.js";
 import { AudioIn } from "../engine/audio/input.js";
+import { MIDI } from "../engine/midi/midi.js";
+import { Audio } from "../engine/audio/engine.js";
+import { store } from "../engine/core/store.js";
+import { beatsPerBar } from "../engine/rec/sections.js";
 import { Session, covers, overlapping } from "../engine/rec/session.js";
 import { sectionsOf, rangeSection } from "../engine/rec/sections.js";
 import { useBus, useForceRender, useRenderOn } from "../hooks/useBus.js";
@@ -34,7 +38,7 @@ function Act({ why, cls = "", children, ...props }) {
 
 /* Record a section in takes, see each hit against the grid, fix, keep and send. */
 export default function RecordPanel() {
-  useRenderOn(["view", "songLoop", "recTake", "recState", "recSession", "transport", "recAnalysis"]);
+  useRenderOn(["view", "songLoop", "recTake", "recState", "recSession", "transport", "recAnalysis", "midiState"]);
   const render = useForceRender();
   const song = S.mode === "song" ? S.song : null;
   const [pick, setPick] = useState(null);          // section index, "loop", or null = the playhead's
@@ -63,11 +67,15 @@ export default function RecordPanel() {
     else if (d.state === "recording") setErr("");
   });
   useBus("recRedo", (d) => {
+    const bar = d.bar !== null && d.bar !== undefined;
     if (d.state === "recording") { setErr(""); setNote(`Redoing bar ${d.bar}: one bar of count, then play it.`); }
-    else if (d.state === "done") { setShowKept(true); setNote(`Bar ${d.bar} replaced.`); }
-    else if (d.state === "failed") { setNote(""); setErr(`Bar ${d.bar} was not replaced: ${d.reason}. Press Redo to try again.`); }
-    else setNote("");
+    else if (d.state === "done") { setShowKept(true); setNote(bar ? `Bar ${d.bar} replaced.` : "Kept."); }
+    else if (d.state === "recorded") { setShowKept(false); setNote(""); }
+    else if (d.state === "failed") { setNote(""); setErr(bar ? `Bar ${d.bar} was not replaced: ${d.reason}. Press Redo to try again.` : d.reason); }
+    else { setErr(""); setNote(bar ? `Bar ${d.bar} was not replaced: you stopped before it finished.` : ""); }
   });
+  // Clicking a bar up top moves this panel to that bar's section.
+  useBus("partChanged", (d) => { if (!Session.recording && !d.live) { setPick(null); setChosen(null); setConfirm(false); setShowKept(true); render(); } });
   // Measuring is heavy: never in a render, never while the transport runs.
   want.current = [];
   useEffect(() => { if (want.current.length) Session.warm(want.current); });
@@ -110,6 +118,21 @@ export default function RecordPanel() {
   const viewKept = keptHere.length > 0 && (!take || showKept);
   const keptRows = viewKept ? keptHere.map((k) => ({ k, a: Session.keptAnalysis(k) })) : [];
   if (viewKept && !S.playing && !Session.recording) wantKept.current = keptHere.find((k) => !Session.keptAnalysis(k)) || null;
+  // Bars holding a hit that could not be moved: the ones worth a redo.
+  const redoBars = keptRows.flatMap(({ k, a }) => {
+    if (!a) return [];
+    const spb = 60 / k.bpm, bpb = beatsPerBar(song);
+    return a.hits.filter((h) => h.status === "retake").map((h) =>
+      Math.floor((k.startBeat + (h.onsetSec + a.offsetSec - (h.missMs || 0) / 1000) / spb) / bpb + 1e-6) + 1);
+  }).filter((b, i, all) => all.indexOf(b) === i).sort((x, y) => x - y);
+  const kitWhy = !S.midiOn || !ain ? "Connect your kit first" : "";
+  const connectKit = () => run(async () => {
+    if (!S.midiOn) { await MIDI.enable(); Audio.setMonitorVolume(store.volMidi); }
+    if (!AudioIn.on) {
+      try { await AudioIn.open(store.audioIn || undefined); } catch (e) { await AudioIn.open(undefined); }
+    }
+    render();
+  });
   const keptSum = keptRows.every((r) => r.a) && keptRows.reduce((s, r) => {
     for (const key of ["total", "ok", "fix", "retake", "asplayed"]) s[key] += r.a.summary[key] || 0;
     s.left += r.a.summary.left || 0;
@@ -154,7 +177,7 @@ export default function RecordPanel() {
   // Pin the choice, or the panel would follow the playhead away from the takes.
   const record = () => {
     setErr(""); setAsked(true); setNote("");
-    const r = Session.start(sec);
+    const r = Session.record(sec);
     if (r.ok) { setPick(choice ?? here); setShowKept(false); } else setErr(r.reason);
   };
   const keep = () => run(() => Session.keep(take, sec, { fixed: o.fixed, leave: o.leave, replacing: keptHere.map((k) => k.key) }))
@@ -182,13 +205,13 @@ export default function RecordPanel() {
                   setPick(e.target.value === "loop" ? "loop" : +e.target.value); setAsked(true);
                   setChosen(null); setConfirm(false); setRemoving(null); e.target.blur();
                 }}>
-                {sections.map((s, i) => <option key={i} value={i}>{s.name} · bars {bars(s)}</option>)}
+                {sections.map((s, i) => <option key={i} value={i}>{s.name} · bars {bars(s)}{overlapping(kept.list, s).length ? " ✓" : ""}</option>)}
                 {loop && <option value="loop">The looped range · bars {bars(loopSec)}</option>}
               </select>}
         </label>
         {Session.recording
           ? <button className="rec-arm on" onClick={() => Session.stop()}>■ Stop</button>
-          : <button className="rec-arm" onClick={record}>● Record</button>}
+          : <Act why={kitWhy} cls=" rec-arm" onClick={record}>● Record</Act>}
       </div>
 
       <RecordSettings recording={Session.recording} onChange={render} />
@@ -196,8 +219,9 @@ export default function RecordPanel() {
       {Session.recording && <div className="recp-live" role="status">
         {redoingBar !== null ? `Redoing bar ${redoingBar}` : `Recording ${sec.name}${Recorder.state().live ? `: take ${Recorder.state().takes + 1}` : ""}`}
       </div>}
-      {!ain && (asked || Session.recording) && <div className="rec-status recp-warn">
-        No kit sound coming in. Turn it on under Kit audio in the coach panel before you record.
+      {kitWhy && !Session.recording && <div className="recp-connect">
+        <button className="mini on" disabled={busy} onClick={connectKit}>Connect kit</button>
+        <span className="rec-why">{!S.midiOn && !ain ? "Turns on the pads (MIDI) and the kit sound." : !ain ? "The kit sound is off." : "The pads (MIDI) are off."} The browser may ask to allow it.</span>
       </div>}
 
       {keptHere.length > 0 && <details className="recp-more">
@@ -254,12 +278,11 @@ export default function RecordPanel() {
 
       {/* Actions sit right under the summary: he should not scroll past every bar to keep a take. */}
       {viewKept && <div className="recp-summary">
-        Kept{keptSum ? `: ${summaryLine(keptSum).replace("fixable", "fixed").replace(/need(s?) a retake/, "to redo")}` : ""}
-        {take && <button className="mini recp-back" onClick={() => setShowKept(false)}>Show the newest take</button>}
+        Kept{keptSum ? `: ${summaryLine(keptSum)}` : ""}{redoBars.length ? ` (bar${redoBars.length > 1 ? "s" : ""} ${list(redoBars)})` : ""}
       </div>}
       {!viewKept && take && <div className="recp-summary">{short(take) ? SHORT : noHits ? NO_HITS : line(take)}</div>}
       {!viewKept && take && <div className="rec-actions">
-        <Act why={listenWhy} onClick={() => listen(true)}>{playing(take, false) ? "Stop" : "Listen raw"}</Act>
+        <Act why={listenWhy} onClick={() => listen(true)}>{playing(take, false) ? "Stop" : "Listen as played"}</Act>
         <Act why={outWhy} onClick={() => listen(false)}>
           {playing(take, true) ? "Stop" : o.fixed ? "Listen fixed" : "Listen as it goes out"}
         </Act>
@@ -275,11 +298,11 @@ export default function RecordPanel() {
               <button className="mini" onClick={() => setConfirm(false)}>No</button>
             </span>
           : <Act why={keepWhy} onClick={() => (keptHere.length ? setConfirm(true) : keep())}>Keep</Act>}
-        <Act why={Session.recording ? "Already recording" : ""} onClick={record}>Retake</Act>
+        <Act why={Session.recording ? "Already recording" : kitWhy} onClick={record}>Record again</Act>
       </div>}
 
       <div className="rec-actions">
-        <Act why={recWhy || (kept.list.length ? "" : "Keep a take first")} onClick={() => run(() => Session.sendSong())}>Send to GarageBand</Act>
+        <Act why={recWhy || (kept.list.length ? "" : "Keep a take first")} onClick={() => run(() => Session.sendSong()).then(() => setNote(`Saved "${Session.fileName()}" to Downloads: your drums with the timing fixed. Drag it into GarageBand at bar 1.`))}>Send to GarageBand</Act>
         {kept.list.length > 0 && <span className="rec-why">one file with everything kept so far, drop it at bar 1</span>}
       </div>
 
@@ -293,7 +316,7 @@ export default function RecordPanel() {
       {viewKept && keptRows.map(({ k, a }, i) => (a
         ? <TimingView key={k.key} take={{ startBeat: k.startBeat, endBeat: k.sec.lastBar * k.beats, bpm: k.bpm }} sec={k.sec} song={song}
             analysis={a} onToggle={null} onListenFrom={() => listenKept(k)} legend={i === 0} quiet
-            onRedo={redo} redoWhy={Session.recording ? (redoingBar !== null ? "Redoing…" : "Stop recording first") : ""} />
+            onRedo={redo} hot={redoBars} redoWhy={Session.recording ? (redoingBar !== null ? "Redoing…" : "Stop recording first") : kitWhy} />
         : <div className="rec-status" key={k.key}>Checking bars {bars(k.sec)}…</div>))}
 
       {!viewKept && take && analysis && !noHits && <>

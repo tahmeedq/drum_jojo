@@ -25,7 +25,7 @@ function look(h, left) {
       what: h.pin ? "always moves onto the bar line, locked" : left ? "left as played" : "will be fixed",
     };
   }
-  if (h.status === "retake") return { cls: "retake", glyph: GLYPH.retake, what: "needs a retake, " + (WHY[h.why] || "can't be moved") };
+  if (h.status === "retake") return { cls: "retake", glyph: GLYPH.retake, what: "redo, " + (WHY[h.why] || "can't be moved") };
   if (h.status === "asplayed") return { cls: "asplayed", glyph: GLYPH.asplayed, what: "off the grid on purpose, kept as played" };
   return { cls: "ok", glyph: GLYPH.ok, what: "on time" };
 }
@@ -38,7 +38,7 @@ function look(h, left) {
    buttons that toggle "leave as played" (plain marks when onToggle is null, as
    with Fix off nothing moves); the bar number plays from that bar. A take
    stopped part way shows the bars it reached. */
-export default function TimingView({ take, sec, song, analysis, onToggle, onListenFrom, onRedo, redoWhy, legend = true, quiet = false }) {
+export default function TimingView({ take, sec, song, analysis, onToggle, onListenFrom, onRedo, redoWhy, legend = true, quiet = false, hot = [] }) {
   const bpb = beatsPerBar(song), spb = 60 / take.bpm;
   const lastBar = Math.min(sec.lastBar, Math.floor((take.endBeat - 1e-6) / bpb) + 1);
   const bars = [];
@@ -68,7 +68,7 @@ export default function TimingView({ take, sec, song, analysis, onToggle, onList
         <span className="early">{GLYPH.early} early</span>
         <span className="late">{GLYPH.late} late</span>
         <span className="left">{GLYPH.earlyleft}{GLYPH.lateleft} left as played</span>
-        <span className="retake">{GLYPH.retake} retake</span>
+        <span className="retake">{GLYPH.retake} redo</span>
         <span className="asplayed">{GLYPH.asplayed} off the grid</span>
       </div>}
       {!quiet && hidden.length > 0 && <div className="tv-hidden">{hidden.join("; ")}</div>}
@@ -100,7 +100,7 @@ export default function TimingView({ take, sec, song, analysis, onToggle, onList
               })}
             </div>
             <span className="tv-worst" title="Furthest off in this bar, ms">{worst ? signed(worst.missMs) : ""}</span>
-            {onRedo && <button className="mini tv-redo" disabled={!!redoWhy} title={redoWhy || `Record bar ${bar} again and swap only that bar`}
+            {onRedo && <button className={"mini tv-redo" + (hot.includes(bar) ? " hot" : "")} disabled={!!redoWhy} title={redoWhy || `Record bar ${bar} again and swap only that bar`}
               onClick={() => onRedo(bar)}>Redo bar {bar}</button>}
           </div>
         );

@@ -106,3 +106,7 @@ button.tv-dot:focus-visible{outline:2px solid var(--txt);outline-offset:1px}
 .recp-more{margin:6px 0}
 .recp-more>summary{cursor:pointer;font-size:12.5px;color:var(--muted)}
 .recp-back{margin-left:10px}
+.tv-redo{opacity:.55}
+.tv-redo.hot{opacity:1;border-color:var(--bad);color:var(--bad)}
+.tv-redo:hover{opacity:1}
+.recp-connect{display:flex;align-items:center;gap:10px;margin:6px 0}
