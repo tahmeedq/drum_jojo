@@ -227,7 +227,9 @@ export default function RecordPanel() {
         </Act>
         {confirm
           ? <span className="rec-confirm">
-              <span>Replace the kept take{keptHere.length > 1 ? "s" : ""} for bars {list(keptHere.map((k) => bars(k.sec)))}?</span>
+              <span>{keptHere.some((k) => k.sec.firstBar < sec.firstBar || k.sec.lastBar > sec.lastBar)
+                ? `Replace only bars ${bars(sec)}? The other bars of the kept take for bars ${list(keptHere.map((k) => bars(k.sec)))} stay.`
+                : `Replace the kept take${keptHere.length > 1 ? "s" : ""} for bars ${list(keptHere.map((k) => bars(k.sec)))}?`}</span>
               <Act why={keepWhy} onClick={keep}>Yes</Act>
               <button className="mini" onClick={() => setConfirm(false)}>No</button>
             </span>

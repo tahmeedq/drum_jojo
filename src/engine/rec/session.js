@@ -168,15 +168,36 @@ export function toKept(take, sec, song, { fixed = true, leave = [], tolMs = 25 }
   };
 }
 
+// The section made of these whole bars, or null when they do not start and
+// end on the song's parts.
+export function barsSection(song, firstBar, lastBar) {
+  const start = song.parts.findIndex((_, i) => barOfPart(song, i) === firstBar);
+  const end = song.parts.findIndex((_, i) => barOfPart(song, i + 1) - 1 === lastBar);
+  return Number.isInteger(firstBar) && start >= 0 && end >= start ? rangeSection(song, start, end) : null;
+}
+
+// What is left of a kept take when a shorter take replaces only the bars of
+// `sec`: the bars before and the bars after, each a kept take of its own with
+// its own lead-in and ring-out. Null when the bars cannot be cut out.
+export function splitAround(kept, sec, song) {
+  const take = { startBeat: kept.startBeat, bpm: kept.bpm, hits: kept.hits, audio: { rate: kept.rate, chans: kept.chans } };
+  const out = [];
+  for (const [a, b] of [[kept.sec.firstBar, sec.firstBar - 1], [sec.lastBar + 1, kept.sec.lastBar]]) {
+    if (a > b) continue;
+    const piece = barsSection(song, a, b);
+    if (!piece) return null;
+    out.push({ ...toKept(take, piece, song, { fixed: kept.fixed, leave: kept.leave, tolMs: kept.tolMs }), savedAt: kept.savedAt });
+  }
+  return out;
+}
+
 // The same kept take placed at another bar (the beat repeats there): same
 // sound, same hits, moved by whole bars. A lead-in that would reach back
 // before bar 1 is cut off. Throws when the bars do not exist in the song.
 export function copyKeptTo(kept, song, firstBar) {
   const count = kept.sec.lastBar - kept.sec.firstBar + 1, lastBar = firstBar + count - 1;
-  const start = song.parts.findIndex((_, i) => barOfPart(song, i) === firstBar);
-  const end = song.parts.findIndex((_, i) => barOfPart(song, i + 1) - 1 === lastBar);
-  if (!Number.isInteger(firstBar) || start < 0 || end < start) throw new Error(`Bars ${firstBar}-${lastBar} are not in this song`);
-  const sec = rangeSection(song, start, end), spb = 60 / kept.bpm;
+  const sec = barsSection(song, firstBar, lastBar), spb = 60 / kept.bpm;
+  if (!sec) throw new Error(`Bars ${firstBar}-${lastBar} are not in this song`);
   const by = (firstBar - kept.sec.firstBar) * kept.beats;
   const cut = Math.max(0, -(kept.startBeat + by)), n = Math.round(cut * spb * kept.rate);
   const hits = [], idx = new Map();
@@ -389,9 +410,11 @@ export const Session = {
     const song = S.song, ok = canKeep(take, sec, song);
     if (!ok.ok) throw new Error(ok.reason);
     const kept = { ...toKept(take, sec, song, { fixed, leave, tolMs: store.recTolMs }), savedAt: Date.now() };
-    const old = overlapping(await listKept(song.name), sec).map((k) => k.key);
+    const olds = overlapping(await listKept(song.name), sec), old = olds.map((k) => k.key);
     if (old.some((key) => !replacing.includes(key))) throw new Error("Another take was kept for these bars meanwhile. Press Keep again.");
-    await replaceKept(kept.key, kept, old.filter((key) => key !== kept.key));
+    // A longer kept take keeps its other bars: only the bars of `sec` go.
+    const rest = olds.flatMap((k) => splitAround(k, sec, song) || []);
+    await replaceKept(kept.key, kept, old.filter((key) => key !== kept.key), rest);
     keptTakes.add(take);
     emit("keptChanged", { songName: song.name });
     return kept;

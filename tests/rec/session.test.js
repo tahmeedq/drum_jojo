@@ -13,7 +13,7 @@ import { on } from "../../src/engine/state.js";
 import { Audio } from "../../src/engine/audio/engine.js";
 import {
   Session, toKept, canKeep, covers, touches, overlapping, leadStart, analyzeTake, exportSection, exportSong,
-  fixLeave, relabel, listenFrom, sectionIn, copyKeptTo,
+  fixLeave, relabel, listenFrom, sectionIn, copyKeptTo, splitAround, barsSection,
 } from "../../src/engine/rec/session.js";
 
 const BPM = 75, RATE = 48000, SPB = 60 / BPM;
@@ -328,7 +328,8 @@ describe("Session", () => {
     const off = on("keptChanged", (d) => seen.push(d.songName));
     await Session.keep(takeAt(4, quarters(4)), verse, { replacing: [sectionKey(song.name, wide)] });
     off();
-    expect((await listKept(song.name)).map((k) => k.key)).toEqual([sectionKey(song.name, verse)]);
+    // the wide take's bar outside the verse stays as its own kept take
+    expect((await listKept(song.name)).map((k) => k.key).sort()).toEqual([sectionKey(song.name, verse), `${song.name}|5|5`].sort());
     expect(seen).toEqual([song.name]);
   });
 
@@ -450,5 +451,39 @@ describe("copyKeptTo", () => {
   it("refuses bars the song does not have", () => {
     expect(() => copyKeptTo(kept(1, 0), song4, 7)).toThrow("not in this song");
     expect(() => copyKeptTo(kept(1, 0), song4, 0)).toThrow("not in this song");
+  });
+});
+
+describe("splitAround", () => {
+  const song8 = { name: "C", bpm: 75, parts: Array.from({ length: 8 }, (_, i) => ({ label: `P · ${i + 1}`, bars: 1, pattern: { sub: 4, beats: 4, tracks: { hat: "x".repeat(16) } } })) };
+  const RATE = 1000, SPB = 0.8;
+  // bars 2-6 kept with one bar of lead-in and one of ring-out; a hit on every beat
+  const beats = Array.from({ length: 24 }, (_, i) => i);
+  const kept = {
+    key: "C|2|6", songName: "C", sec: barsSection(song8, 2, 6), bpm: 75, beats: 4, rate: RATE,
+    chans: [Float32Array.from({ length: Math.round(28 * SPB * RATE) }, () => 0.5)],
+    startBeat: 0, leadBeats: 4, hits: beats.map((b) => ({ note: 38, vel: 90, beat: b })),
+    leave: [9, 18], fixed: false, tolMs: 30, savedAt: 7,
+  };
+
+  it("leaves the bars before and after as their own kept takes", () => {
+    const [left, right] = splitAround(kept, barsSection(song8, 4, 4), song8);
+    expect([left.key, right.key]).toEqual(["C|2|3", "C|5|6"]);
+    expect(left.sec).toMatchObject({ firstBar: 2, lastBar: 3 });
+    expect([left.startBeat, left.leadBeats]).toEqual([0, 4]);
+    expect(left.hits.map((h) => h.beat)).toEqual(beats.filter((b) => b < 12));
+    expect(left.leave).toEqual([9]);
+    // no ring-out past the line: the old take's next hit sits right on it
+    expect(left.chans[0].length).toBe(Math.round(12 * SPB * RATE));
+    expect([right.startBeat, right.leadBeats]).toEqual([8, 8]);
+    expect(right.hits[0].beat).toBe(8);
+    expect(right.leave).toEqual([1, 10]);
+    expect(right.chans[0].length).toBe(kept.chans[0].length - Math.round(8 * SPB * RATE));
+    expect([left.fixed, left.tolMs, left.savedAt]).toEqual([false, 30, 7]);
+  });
+
+  it("gives one piece when the new take sits at an end, none when it covers everything", () => {
+    expect(splitAround(kept, barsSection(song8, 5, 7), song8).map((k) => k.key)).toEqual(["C|2|4"]);
+    expect(splitAround(kept, barsSection(song8, 1, 8), song8)).toEqual([]);
   });
 });

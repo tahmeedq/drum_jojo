@@ -54,9 +54,14 @@ export const putKept = (key, kept) => run("kept", "readwrite", (s) => s.put(kept
 export const getKept = (key) => run("kept", "readonly", (s) => s.get(key)).then(orNull);
 export const listKept = (songName) => run("kept", "readonly", (s) => s.index("songName").getAll(songName));
 export const deleteKept = (key) => run("kept", "readwrite", (s) => s.delete(key)).then(() => {});
-// Deletes `remove` and stores `kept` in one transaction: both happen or neither.
-export const replaceKept = (key, kept, remove) =>
-  run("kept", "readwrite", (s) => { remove.forEach((k) => s.delete(k)); return s.put(kept, key); }).then(() => {});
+// Deletes `remove` and stores `kept` (and `also`, each under its own key) in
+// one transaction: all of it happens or none.
+export const replaceKept = (key, kept, remove, also = []) =>
+  run("kept", "readwrite", (s) => {
+    remove.forEach((k) => s.delete(k));
+    also.forEach((k) => s.put(k, k.key));
+    return s.put(kept, key);
+  }).then(() => {});
 
 export const putNotes = (songName, notes) => run("notes", "readwrite", (s) => s.put(notes, songName)).then(() => {});
 export const getNotes = (songName) => run("notes", "readonly", (s) => s.get(songName)).then((v) => v || {});
