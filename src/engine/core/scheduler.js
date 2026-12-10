@@ -127,6 +127,21 @@ export function songLoopRange() {
   const end = Math.max(start, Math.min(sl.end, n - 1));
   return { start, end };
 }
+// The bar picked on the timeline while stopped: play starts there (0 = the top).
+// Tied to the song it was picked in, so another song starts at its own top.
+export function setSongStart(i) { S.songFrom = { song: S.song, idx: i }; }
+export function songStart() {
+  const f = S.songFrom;
+  return f && S.song && f.song === S.song ? Math.max(0, Math.min(f.idx, S.song.parts.length - 1)) : 0;
+}
+// Loop `bars` bars of the song starting at the picked bar (whole parts, at least one).
+export function loopSongBars(bars) {
+  if (!S.song) return;
+  const parts = S.song.parts; let end = songStart(), n = parts[end].bars || 1;
+  while (n < bars && end < parts.length - 1) { end++; n += parts[end].bars || 1; }
+  setSongLoop({ start: songStart(), end });
+  S.songLoopAuto = bars;                 // follows the picked bar until the loop is set another way
+}
 const songLoopBars = () => {
   const r = songLoopRange();
   const parts = S.song ? S.song.parts : [];
@@ -134,6 +149,7 @@ const songLoopBars = () => {
 };
 // Set or clear the loop. If playback is outside the new range, jump to its start at once.
 export function setSongLoop(range) {
+  S.songLoopAuto = 0;
   S.songLoop = range ? { start: Math.min(range.start, range.end), end: Math.max(range.start, range.end) } : null;
   S.repCount = 0;
   const r = songLoopRange();
@@ -241,7 +257,7 @@ export function play() {
   sessionStart = performance.now();
   if (S.mode === "song") {
     const range = songLoopRange();
-    const idx = range ? range.start : 0;
+    const idx = range ? range.start : songStart();
     S.songIdx = idx; S.barsPlayed = 0; setSongPart(idx); emit("partChanged", { idx, live: true });
   }
   // When a loop section is selected, start playback at the loop start.

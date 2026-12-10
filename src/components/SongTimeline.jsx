@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { S, emit } from "../engine/state.js";
-import { setSongPart, setSongLoop, songLoopRange } from "../engine/core/scheduler.js";
+import { setSongPart, setSongLoop, songLoopRange, setSongStart, songStart, loopSongBars } from "../engine/core/scheduler.js";
 import { useBus, useRenderOn } from "../hooks/useBus.js";
 import { useKept } from "../hooks/useKept.js";
 import { barOfPart, sectionsOf } from "../engine/rec/sections.js";
@@ -16,7 +16,7 @@ export default function SongTimeline() {
   const anchor = useRef(null);            // first shift-clicked part while picking a range
   const kept = useKept().list;
   useBus("partChanged", (d) => setNow(d.idx));
-  useBus("transport", (d) => { if (!d.playing) setNow(songLoopRange() ? songLoopRange().start : 0); });
+  useBus("transport", (d) => { if (!d.playing) setNow(songLoopRange() ? songLoopRange().start : songStart()); });
   if (!S.song) return null;
   const parts = S.song.parts;
   const loop = songLoopRange();
@@ -24,6 +24,10 @@ export default function SongTimeline() {
   // Jump to a section to preview its notation (or steer playback there live).
   const go = (i) => {
     S.songIdx = i; S.barsPlayed = 0;
+    if (!S.playing) {                     // stopped: the next play starts from this bar,
+      setSongStart(i);                    // and a bars-loop from the transport moves with it
+      if (S.songLoopAuto) loopSongBars(S.songLoopAuto);
+    }
     setSongPart(i);
     setNow(i);
     emit("partChanged", { idx: i, live: S.playing });
