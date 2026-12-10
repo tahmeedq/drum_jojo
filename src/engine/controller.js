@@ -8,7 +8,8 @@ import { LIB, SONGS, COURSE, findPattern, findSong } from "./data/index.js";
 import { prep, blankPattern, fromSaved } from "./core/patterns.js";
 import { stop, setBpm, setSongPart } from "./core/scheduler.js";
 import { store, saveStore } from "./core/store.js";
-import { loadKit } from "./audio/voices.js";
+import { loadKit, kitInfo } from "./audio/voices.js";
+import { KitOut, MODULE_KIT } from "./midi/out.js";
 import { applyWritten } from "./rec/written.js";
 
 const view = () => emit("view", { sec: S.sec, key: S.itemKey });
@@ -117,6 +118,20 @@ export function refreshSong() {
 }
 
 export async function setKit(id) {
+  if (id === MODULE_KIT) {
+    // The drum module as the kit. The samples stay loaded underneath, so
+    // unplugging it mid-session falls back to them by itself.
+    if (!(await KitOut.connect())) {
+      emit("kit", { ready: false, label: "V51 not connected", kit: kitInfo().kit });
+      setTimeout(() => { const i = kitInfo(); emit("kit", { ready: i.sampled > 0, label: i.label, kit: i.kit }); }, 2500);
+      return;
+    }
+    store.kit = id; saveStore();
+    const i = kitInfo();
+    emit("kit", { ready: true, label: i.label, kit: i.kit });
+    return;
+  }
+  KitOut.disconnect();
   store.kit = id; saveStore();
   emit("kit", { ready: false, label: "Loading kit…", kit: id, loading: true });
   const info = await loadKit(id);

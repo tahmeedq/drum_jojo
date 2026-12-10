@@ -6,6 +6,7 @@
    ============================================================ */
 import { Audio } from "./engine.js";
 import { KITS, SAMPLE_MAP, DEFAULT_KIT, findKit } from "../data/kits.js";
+import { KitOut, MODULE_KIT } from "../midi/out.js";
 
 const BUFFERS = {};            // current kit's decoded buffers by voice id
 let currentKit = null, samplesReady = false, loadingKit = null, noiseBuf = null;
@@ -75,6 +76,7 @@ export const currentKitId = () => (currentKit ? currentKit.id : DEFAULT_KIT);
 export function kitInfo() {
   const n = Object.keys(BUFFERS).length;
   const voices = n + (cymbalsReady ? Object.keys(CYMBALS).length : 0);
+  if (KitOut.active) return { sampled: n, kit: MODULE_KIT, label: `${KitOut.name} · your kit` };
   return { sampled: n, kit: currentKit ? currentKit.id : null,
            label: currentKit ? `${currentKit.label} · ${voices} voices` : "Synth kit" };
 }
@@ -148,6 +150,8 @@ function playBuffer(buf, t, vel, trim = 1) {
 // The metronome is auto-routed to its own dry bus regardless of route.
 export function trigger(id, t, vel, route = "kit") {
   if (id === "click") { routeGain = Audio.clickGain; Synth.click(t, vel); return; }
+  // The module is the kit: the written part plays on it, not on the samples.
+  if (route === "kit" && KitOut.active && KitOut.send(id, t, vel)) return;
   routeGain = route === "monitor" ? Audio.monitorGain : Audio.kitGain;
   const cy = CYMBAL_SRC[id];                       // sampled cymbal override?
   if (cy && CYMBALS[id]) { playBuffer(CYMBALS[id], t, vel, cy[1]); return; }
