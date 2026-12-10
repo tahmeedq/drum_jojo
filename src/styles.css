@@ -110,6 +110,8 @@ input,select,button{font-family:inherit}
 .kitopt{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;text-align:left;
   background:transparent;border:1px solid transparent;border-radius:10px;padding:9px 11px;cursor:pointer;transition:.12s}
 .kitopt:hover{background:rgba(255,255,255,.05)}
+.kitopt:disabled{opacity:.45;cursor:default}
+.kitopt:disabled:hover{background:none}
 .kitopt.active{background:linear-gradient(100deg,rgba(54,208,255,.16),transparent);box-shadow:inset 0 0 0 1.5px rgba(54,208,255,.5)}
 .kitopt-name{font-size:13.5px;font-weight:600;color:var(--txt)}
 .kitopt-char{font-size:11px;color:var(--muted)}

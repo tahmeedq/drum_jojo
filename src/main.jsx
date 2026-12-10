@@ -3,7 +3,8 @@ import { createRoot } from "react-dom/client";
 import App from "./App.jsx";
 import { loadStore, store } from "./engine/core/store.js";
 import { loadKit, loadCymbals, kitInfo, isSamplesReady } from "./engine/audio/voices.js";
-import { emit } from "./engine/state.js";
+import { emit, on } from "./engine/state.js";
+import { KitOut, MODULE_KIT } from "./engine/midi/out.js";
 import "./styles.css";
 
 loadStore();
@@ -18,7 +19,14 @@ const announce = () => emit("kit", { ready: isSamplesReady(), label: kitInfo().l
 
 // Decode the saved kit (fast), announce, then load the shared sampled
 // cymbals and re-announce so the voice count + crash/ride/open-hat upgrade.
+// With the drum module saved as the kit, the samples still load underneath
+// (the fallback), and the module is picked up again only if the browser
+// already has MIDI permission, so opening the page never raises a prompt.
+const useModule = async () => { if (store.kit === MODULE_KIT && (await KitOut.status()) === "ready") await KitOut.connect(); };
+on("kitOut", announce);   // module plugged in or pulled out
+
 loadKit(store.kit || "acoustic")
+  .then(useModule)
   .then(announce)
   .then(loadCymbals)
   .then(announce)

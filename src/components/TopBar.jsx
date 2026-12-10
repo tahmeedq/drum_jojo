@@ -3,6 +3,7 @@ import { S, on } from "../engine/state.js";
 import { store } from "../engine/core/store.js";
 import { isSamplesReady, kitInfo } from "../engine/audio/voices.js";
 import { KITS } from "../engine/data/kits.js";
+import { KitOut, MODULE_KIT } from "../engine/midi/out.js";
 import { selectSection, setKit as applyKit } from "../engine/controller.js";
 import { useRenderOn } from "../hooks/useBus.js";
 
@@ -119,6 +120,11 @@ function KitPicker({ kit }) {
 
   const choose = (id) => { setOpen(false); if (id !== curId) applyKit(id); };
 
+  // The drum module as a kit: offered when the browser can reach it.
+  const [mod, setMod] = useState("ask");
+  useEffect(() => { if (open) KitOut.status().then(setMod); }, [open]);
+  const modOff = mod === "absent" || mod === "unsupported";
+
   return (
     <div className="kitpicker" ref={ref}>
       <button ref={btnRef} className="kitpick" title="Change kit" onClick={toggle}>
@@ -135,6 +141,10 @@ function KitPicker({ kit }) {
               <span className="kitopt-char">{k.char}</span>
             </button>
           ))}
+          <button className={"kitopt" + (curId === MODULE_KIT ? " active" : "")} disabled={modOff} onClick={() => choose(MODULE_KIT)}>
+            <span className="kitopt-name">V51 (your kit)</span>
+            <span className="kitopt-char">{mod === "unsupported" ? "This browser has no MIDI" : mod === "absent" ? "Not connected" : "Plays the part on your module"}</span>
+          </button>
         </div>
       )}
     </div>
