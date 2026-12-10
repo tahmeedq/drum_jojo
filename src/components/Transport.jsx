@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { S } from "../engine/state.js";
 import { Audio } from "../engine/audio/engine.js";
-import { toggle, setBpm, tap } from "../engine/core/scheduler.js";
+import { toggle, setBpm, tap, songLoopRange, setSongLoop, loopSongBars } from "../engine/core/scheduler.js";
 import { activeRows } from "../engine/core/patterns.js";
 import { ROWS } from "../engine/data/index.js";
 import { store, saveStore } from "../engine/core/store.js";
@@ -19,8 +19,13 @@ function applyMix() {
 }
 
 export default function Transport() {
-  useRenderOn(["view"]);
+  useRenderOn(["view", "songLoop"]);
   const rerender = useForceRender();
+  // In a song the Loop control repeats that many bars from the bar picked on the timeline.
+  const inSong = S.mode === "song" && !!S.song;
+  const loopOn = inSong ? !!songLoopRange() : S.loop;
+  const toggleLoop = () => { if (!inSong) return toggleS("loop"); songLoopRange() ? setSongLoop(null) : loopSongBars(S.loopBars); };
+  const setLoopBars = (n) => { S.loopBars = n; if (inSong && songLoopRange()) loopSongBars(n); };
   const [bpm, setBpmState] = useState(S.bpm);
   const [play, setPlay] = useState({ playing: false, label: "▶" });
   const [rep, setRep] = useState(0);
@@ -100,8 +105,8 @@ export default function Transport() {
 
         <div className="tp-group">
           <span className="tp-label">Loop</span>
-          <button className={"mini" + (S.loop ? " on" : "")} onClick={() => toggleS("loop")}>Loop</button>
-          <select className="dropdown" defaultValue={S.loopBars} onChange={(e) => { S.loopBars = +e.target.value; }}>
+          <button className={"mini" + (loopOn ? " on" : "")} onClick={toggleLoop} title={inSong ? "Repeat these bars from the bar picked on the timeline" : "Loop"}>Loop</button>
+          <select className="dropdown" defaultValue={S.loopBars} onChange={(e) => setLoopBars(+e.target.value)}>
             {[1, 2, 4, 8].map(n => <option key={n} value={n}>{n} bar{n > 1 ? "s" : ""}</option>)}
           </select>
           <select className="dropdown" defaultValue={S.repTarget} onChange={(e) => { S.repTarget = +e.target.value; }} title="Stop after N reps">
